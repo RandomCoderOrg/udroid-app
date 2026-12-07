@@ -158,10 +158,12 @@ apply_once \
     "$cpp_root/lorie" \
     "$repo_root/patches/termux-x11/0023-transfer-ahb-present-ownership.patch" \
     'Transfer an idle CPU mapping back to the GPU'
-
+apply_once \
+    "$cpp_root/lorie" \
+    "$repo_root/patches/termux-x11/0024-decouple-gpu-copy-from-surface-swap.patch" \
+    'Apply only one queued GPU Present copy per redraw'
 apply_once \
     "$cpp_root/lorie" \
     "$repo_root/patches/termux-x11/0011-lorie-perfetto-slices.patch" \
     'uDroid/Lorie draw'
-
 echo "Termux:X11 native source is ready ($source_profile profile)."

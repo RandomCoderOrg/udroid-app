@@ -78,6 +78,12 @@ object ProotTerminalLaunchBuilder {
             ProotEnvironmentResolver.resolveManagedOverrides(environmentProfile)
         val guestWorkingDirectory =
             resolveGuestWorkingDirectory(rootfs, mounts, requestedWorkingDirectory, guestHome)
+        val launchOptions = RootfsLaunchOptionsStore(context).load(rootfs.name)
+        val backend = launchOptions.backend
+        val chrootNgPath =
+            if (backend == RootfsExecutionBackend.CHROOT_NG) {
+                ChrootNgRuntimeInstaller.install(context).absolutePath
+            } else null
 
         val arguments =
             buildArguments(
@@ -95,6 +101,9 @@ object ProotTerminalLaunchBuilder {
                 mounts = mounts,
                 guestEnvironment = guestEnvironment,
                 managedEnvironment = managedEnvironment,
+                backend = backend,
+                chrootNgPath = chrootNgPath,
+                launchOptions = launchOptions,
             )
         val environment =
             buildEnvironment(
@@ -106,7 +115,7 @@ object ProotTerminalLaunchBuilder {
             )
 
         return ProotTerminalLaunch(
-            executable = linker,
+            executable = if (backend == RootfsExecutionBackend.CHROOT_NG) checkNotNull(chrootNgPath) else linker,
             workingDirectory = context.filesDir.absolutePath,
             arguments = arguments,
             environment = environment,
@@ -132,40 +141,36 @@ object ProotTerminalLaunchBuilder {
             ProotMountResolver.defaults(x11SocketDirectory, audioAuthDirectory),
         guestEnvironment: List<String> = ProotEnvironmentResolver.resolve(),
         managedEnvironment: List<String> = emptyList(),
+        backend: RootfsExecutionBackend = RootfsExecutionBackend.PROOT,
+        chrootNgPath: String? = null,
+        launchOptions: RootfsLaunchOptions = RootfsLaunchOptions(),
     ): Array<String> =
         buildList {
-            // TerminalSession passes this complete vector to execvp(), including argv[0].
-            add(linker)
-            add(prootPath)
-            add("--link2symlink")
-            add("--kill-on-exit")
-            add("--root-id")
-            addProotCompatibilityOptions(compatibility)
-            add("--rootfs=$rootfsPath")
-            addProotBindMounts(mounts)
-            launchProfile?.addBindings(this)
-            add("--cwd=$guestWorkingDirectory")
-            addAll(additionalProotArguments)
-            add("/usr/bin/env")
-            add("-i")
-            add("HOME=$guestHome")
-            add("USER=root")
-            add("LOGNAME=root")
-            add("SHELL=$guestShell")
-            addAll(guestEnvironment)
-            if (x11SocketDirectory != null) add("DISPLAY=:0")
-            if (audioAuthDirectory != null) {
-                add("PULSE_SERVER=${AudioEndpoint.GUEST_SERVER}")
-                add("PULSE_COOKIE=${AudioEndpoint.GUEST_AUTH_DIRECTORY}/${AudioEndpoint.COOKIE_NAME}")
-            }
-            val shellCommand =
+            val environment =
                 buildList {
-                    add(guestShell)
-                    if (guestShell.endsWith("bash")) add("--login")
+                    add("HOME=$guestHome")
+                    add("USER=root")
+                    add("LOGNAME=root")
+                    add("SHELL=$guestShell")
+                    addAll(guestEnvironment)
+                    if (x11SocketDirectory != null) add("DISPLAY=:0")
+                    if (audioAuthDirectory != null) {
+                        add("PULSE_SERVER=${AudioEndpoint.GUEST_SERVER}")
+                        add("PULSE_COOKIE=${AudioEndpoint.GUEST_AUTH_DIRECTORY}/${AudioEndpoint.COOKIE_NAME}")
+                    }
                 }
-            val overriddenCommand =
-                ProotEnvironmentResolver.applyManagedOverrides(shellCommand, managedEnvironment)
-            addAll(launchProfile?.wrapGuestCommand(overriddenCommand) ?: overriddenCommand)
+            val shellCommand =
+                listOf(guestShell) + if (guestShell.endsWith("bash")) listOf("--login") else emptyList()
+            val command = ProotEnvironmentResolver.applyManagedOverrides(shellCommand, managedEnvironment)
+            val rootfsCommand =
+                RootfsExecutionCommand.build(
+                    backend, prootPath, chrootNgPath, rootfsPath, guestWorkingDirectory,
+                    mounts, launchProfile, compatibility, additionalProotArguments, environment, command,
+                    launchOptions,
+                )
+            // TerminalSession passes the full vector to execvp(), including argv[0].
+            if (backend == RootfsExecutionBackend.PROOT) add(linker)
+            addAll(rootfsCommand)
         }.toTypedArray()
 
     internal fun buildEnvironment(

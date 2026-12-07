@@ -2,7 +2,9 @@ package org.randomcoder.udroid.runtime
 
 /** Optional, command-scoped additions to a PRoot launch. */
 interface ProotLaunchProfile {
-    fun addBindings(arguments: MutableList<String>)
+    fun bindings(): List<ResolvedProotMount>
+
+    fun addBindings(arguments: MutableList<String>) = arguments.addProotBindMounts(bindings())
 
     fun wrapGuestCommand(command: List<String>): List<String>
 }
@@ -10,7 +12,7 @@ interface ProotLaunchProfile {
 internal class EnvironmentProotLaunchProfile private constructor(
     private val environment: List<String>,
 ) : ProotLaunchProfile {
-    override fun addBindings(arguments: MutableList<String>) = Unit
+    override fun bindings(): List<ResolvedProotMount> = emptyList()
 
     override fun wrapGuestCommand(command: List<String>): List<String> =
         listOf("/usr/bin/env") + environment + command
@@ -34,6 +36,7 @@ internal class EnvironmentProotLaunchProfile private constructor(
                 DesktopGraphicsProfile.VIRGL -> null
                 DesktopGraphicsProfile.VIRGL_ANGLE -> null
                 DesktopGraphicsProfile.VENUS_EXPERIMENTAL -> null
+                DesktopGraphicsProfile.MALI_SPHAL_EXPERIMENTAL -> null
                 DesktopGraphicsProfile.GFXSTREAM_EXPERIMENTAL -> null
             }
     }

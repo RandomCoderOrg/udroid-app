@@ -42,6 +42,7 @@ enum class DesktopGraphicsProfile(
     VIRGL("virgl"),
     VIRGL_ANGLE("virgl-angle"),
     VENUS_EXPERIMENTAL("venus-experimental"),
+    MALI_SPHAL_EXPERIMENTAL("mali-sphal-experimental"),
     GFXSTREAM_EXPERIMENTAL("gfxstream-experimental"),
     ;
 

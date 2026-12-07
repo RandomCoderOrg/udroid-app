@@ -143,6 +143,7 @@ enum class UdroidDestination(
     DISTROS("Linux", Icons.Rounded.Storage, Icons.Rounded.Storage),
     SYSTEM("System", Icons.Rounded.Storage, Icons.Rounded.Storage),
     ENVIRONMENT("Environment", Icons.Rounded.Code, Icons.Rounded.Code),
+    LAUNCH_OPTIONS("Launch", Icons.Rounded.Tune, Icons.Rounded.Tune),
     MOUNTS("Mounts", Icons.Rounded.Tune, Icons.Rounded.Tune),
     MOUNT_EDITOR("Mounts", Icons.Rounded.Tune, Icons.Rounded.Tune),
     TERMINAL("Terminal", Icons.Rounded.Terminal, Icons.Rounded.Terminal),
@@ -178,6 +179,7 @@ private val UdroidDestination.navigationDepth: Int
             -> 1
             UdroidDestination.MOUNTS,
             UdroidDestination.ENVIRONMENT,
+            UdroidDestination.LAUNCH_OPTIONS,
             -> 2
             UdroidDestination.MOUNT_EDITOR -> 3
             else -> 0
@@ -288,6 +290,7 @@ fun UdroidApp(
             UdroidDestination.MOUNTS,
             UdroidDestination.MOUNT_EDITOR,
             UdroidDestination.ENVIRONMENT,
+            UdroidDestination.LAUNCH_OPTIONS,
             -> UdroidDestination.DISTROS
             else -> activeDestination
         }
@@ -921,6 +924,19 @@ private fun ManagementPane(
                             )
                         }
                     }
+                    UdroidDestination.LAUNCH_OPTIONS -> {
+                        val rootfsName = selectedSystemRootfsName ?: installedRootfsName
+                        val selectedRootfs = installedRootfses.firstOrNull { it.name == rootfsName }
+                        if (selectedRootfs == null) {
+                            onDestinationSelected(UdroidDestination.DISTROS)
+                        } else {
+                            RootfsLaunchOptionsPage(
+                                systemId = selectedRootfs.name,
+                                editingEnabled = selectedRootfsInUse == false,
+                                onBack = { onDestinationSelected(UdroidDestination.SYSTEM) },
+                            )
+                        }
+                    }
                     UdroidDestination.DISTROS ->
                         selectedOciRepository?.let { repository ->
                             OciTagCataloguePage(
@@ -1036,6 +1052,9 @@ private fun ManagementPane(
                                 },
                                 onConfigureEnvironment = {
                                     onDestinationSelected(UdroidDestination.ENVIRONMENT)
+                                },
+                                onConfigureLaunch = {
+                                    onDestinationSelected(UdroidDestination.LAUNCH_OPTIONS)
                                 },
                                 onResetFilesystem = {
                                     onResetRootfs(selectedRootfs.name, selectedDistro)

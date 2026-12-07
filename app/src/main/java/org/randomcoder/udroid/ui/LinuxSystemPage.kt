@@ -65,6 +65,7 @@ import org.randomcoder.udroid.runtime.CapabilityResult
 import org.randomcoder.udroid.runtime.DesktopConfiguration
 import org.randomcoder.udroid.runtime.DesktopEnvironment
 import org.randomcoder.udroid.runtime.DesktopGraphicsProfile
+import org.randomcoder.udroid.BuildConfig
 import org.randomcoder.udroid.runtime.DesktopSessionPhase
 import org.randomcoder.udroid.runtime.GFXSTREAM_PROFILE_ENABLED
 import org.randomcoder.udroid.runtime.GraphicsProfileCompatibilityProbe
@@ -120,6 +121,7 @@ fun LinuxSystemPage(
     onRestartDesktop: () -> Unit,
     onConfigureMounts: () -> Unit,
     onConfigureEnvironment: () -> Unit,
+    onConfigureLaunch: () -> Unit,
     onResetFilesystem: () -> Unit,
     onDeleteFilesystem: () -> Unit,
 ) {
@@ -529,6 +531,23 @@ fun LinuxSystemPage(
                 runtimeRunning = runtimeOwnsSystem && snapshot.phase == RuntimePhase.RUNNING,
                 onConfigure = onConfigureEnvironment,
             )
+        }
+
+        item(key = "launch-options") {
+            Surface(
+                modifier = Modifier.clickable(onClick = onConfigureLaunch),
+                color = Color.Transparent,
+                border = BorderStroke(1.dp, UdroidLine),
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    headlineContent = { Text("Launch options") },
+                    supportingContent = { Text("Choose the backend and arguments for this Linux system") },
+                    leadingContent = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                    trailingContent = { Icon(Icons.Rounded.ChevronRight, contentDescription = null) },
+                )
+            }
         }
 
         item(key = "compatibility-label") {
@@ -1287,6 +1306,17 @@ private fun GraphicsProfileSelector(
             support = support,
             onSelected = onSelected,
         )
+        if (BuildConfig.BUILD_TYPE == "dev") {
+            GraphicsProfileOption(
+                profile = DesktopGraphicsProfile.MALI_SPHAL_EXPERIMENTAL,
+                title = "Mali SPHAL (experimental)",
+                detail = "Use the device's Mali driver for Linux GL, GLES, and Vulkan apps. " +
+                    "Requires a compatible arm64 glibc system; apps may still fail or render incorrectly.",
+                selected = selected,
+                support = support,
+                onSelected = onSelected,
+            )
+        }
         if ((selected == DesktopGraphicsProfile.VIRGL ||
                 selected == DesktopGraphicsProfile.VIRGL_ANGLE) &&
             support[selected]?.available == true

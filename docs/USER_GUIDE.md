@@ -297,7 +297,14 @@ terminal, app, and desktop launches. Restart Linux when an existing terminal
 needs the new values. **Reset** restores uDroid-managed values without removing
 your custom variables.
 
-Advanced users can add global PRoot arguments in
+Open **Launch options** on a Linux system to choose its backend and edit the
+arguments used by new terminal, desktop, and app launches. PRoot is the default.
+The experimental fake-chroot-ng backend appears only in supported uDroid Dev
+builds. Stop that Linux system before changing its launch options. Each line in
+an additional-arguments field is one argument, not a shell command; enter a
+flag and its value on separate lines. Restore defaults to undo your changes.
+
+The older global PRoot argument file remains supported at
 `/storage/emulated/0/udroid-launch-flags.txt`. Put one complete argument on each
 line; blank lines and lines beginning with `#` are ignored. Options with a value
 use two lines, for example:
@@ -307,8 +314,9 @@ use two lines, for example:
 /storage/emulated/0/Projects:/mnt/projects
 ```
 
-The file is read again for every terminal, desktop, and Linux app launch. It
-requires Android storage access. Arguments are passed to PRoot without policy
+The file is read again for every terminal, desktop, and Linux app launch, before
+the per-system PRoot arguments. It requires Android storage access. Arguments
+are passed to PRoot without policy
 restrictions after uDroid's own PRoot options, so duplicate options can override
 uDroid defaults and invalid arguments can break the complete launch command.
 Keep the file under your control because another app with all-files access

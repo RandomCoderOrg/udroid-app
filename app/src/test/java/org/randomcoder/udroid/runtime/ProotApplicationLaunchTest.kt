@@ -44,10 +44,7 @@ class ProotApplicationLaunchTest {
     fun appliesAnOptionalProfileOnlyToTheSelectedCommand() {
         val profile =
             object : ProotLaunchProfile {
-                override fun addBindings(arguments: MutableList<String>) {
-                    arguments += "-b"
-                    arguments += "/data/runtime:/opt/runtime"
-                }
+                override fun bindings() = listOf(ResolvedProotMount("/data/runtime", "/opt/runtime", "test"))
 
                 override fun wrapGuestCommand(command: List<String>): List<String> =
                     listOf("/opt/runtime/bin/run") + command

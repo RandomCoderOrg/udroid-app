@@ -6,9 +6,10 @@ third-party components.
 ## PRoot
 
 - Project: <https://github.com/termux/proot>
-- Version: `5.1.107.101`
+- Version: `5.1.107.101` plus upstream revision
+  [`48c903d`](https://github.com/termux/proot/commit/48c903d54f1842eca0d3c00267b6de92cecdd740)
 - Source archive SHA-256:
-  `a66743f50c7b0bac1913b83bf55e139d679c80a0ca2808eec76432a65640017f`
+  `1c0fdfd978f05b75aab9f403fbf964d7fbd9272aae378fd6289332747c9da805`
 - License: GNU General Public License version 2
 - Local patch set: `patches/proot`
 

@@ -1,0 +1,95 @@
+#!/bin/sh
+set -eu
+
+usage()
+{
+    cat >&2 <<'EOF'
+Usage: proot-sphal-run /vendor/or/odm/library.so COMMAND [ARG...]
+
+Run a glibc PRoot command with the packaged ZenFox libraries and Android SPHAL
+bridge initialized before main(). Set MALI_ICD_LIB to a readable /vendor or
+/odm Vulkan HAL when the command uses Vulkan. Android system partitions and
+/linkerconfig/ld.config.txt must already be visible inside the PRoot guest.
+EOF
+}
+
+[ "$#" -ge 2 ] || { usage; exit 2; }
+
+sphal=$1
+shift
+case "$sphal" in
+    /vendor/*|/odm/*) ;;
+    *) printf 'proot-sphal-run: SPHAL must be under /vendor or /odm\n' >&2; exit 2 ;;
+esac
+case "/$sphal/" in
+    */../*) printf "proot-sphal-run: '..' path segments are not allowed\n" >&2; exit 2 ;;
+esac
+[ -r "$sphal" ] || {
+    printf 'proot-sphal-run: SPHAL is not readable: %s\n' "$sphal" >&2
+    exit 2
+}
+
+if [ -n "${MALI_ICD_LIB:-}" ]; then
+    case "$MALI_ICD_LIB" in
+        /vendor/*|/odm/*) ;;
+        *) printf 'proot-sphal-run: MALI_ICD_LIB must be under /vendor or /odm\n' >&2; exit 2 ;;
+    esac
+    case "/$MALI_ICD_LIB/" in
+        */../*) printf "proot-sphal-run: MALI_ICD_LIB contains '..' path segments\n" >&2; exit 2 ;;
+    esac
+    [ -r "$MALI_ICD_LIB" ] || {
+        printf 'proot-sphal-run: MALI_ICD_LIB is not readable: %s\n' "$MALI_ICD_LIB" >&2
+        exit 2
+    }
+    unset VK_DRIVER_FILES VK_ICD_FILENAMES VK_LAYER_PATH VK_INSTANCE_LAYERS
+    export MALI_ICD_LIB
+fi
+
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
+bridge=$root/lib
+zenfox=$bridge/zenfox
+if [ -d "$root/share/zenfox/bc_shaders" ]; then
+    VKDT_SHADER_DIR=${VKDT_SHADER_DIR:-$root/share/zenfox/bc_shaders}
+    export VKDT_SHADER_DIR
+fi
+
+# PRoot may inherit Termux's PATH; never execute Android binaries as guest tools.
+guest_path=
+old_ifs=$IFS
+IFS=:
+set -f
+for dir in ${PATH:-}; do
+    case "$dir" in
+        ''|.|/data/data/com.termux/files/*) ;;
+        *) guest_path=${guest_path:+$guest_path:}$dir ;;
+    esac
+done
+set +f
+IFS=$old_ifs
+PATH=${guest_path:+$guest_path:}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+export LD_PRELOAD="$bridge/libhybris-common.so.1${LD_PRELOAD:+:$LD_PRELOAD}"
+export LD_LIBRARY_PATH="$zenfox:$bridge${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# shortcut: immutable RGBA8 rejects BGRA uploads; re-enable texture storage after the GLX probe passes.
+: "${GLX_HIDE_EXT=GL_ARB_texture_storage}"
+export GLX_HIDE_EXT
+# shortcut: GLX loaders hide their API imports; use ES3 until per-app capability detection is reliable.
+: "${GLX_DEFAULT_ES=3}"
+export GLX_DEFAULT_ES
+export HYBRIS_TLS_PRELOAD="$sphal"
+export HYBRIS_FORCE_LEGACY_PROPERTY_HOOKS="${HYBRIS_FORCE_LEGACY_PROPERTY_HOOKS:-1}"
+export HYBRIS_SKIP_BIONIC_PROPERTY_INIT="${HYBRIS_SKIP_BIONIC_PROPERTY_INIT:-1}"
+export HYBRIS_PTHREAD_RAW_EXIT="${HYBRIS_PTHREAD_RAW_EXIT:-1}"
+export HYBRIS_LINKER_DIR="$bridge/libhybris/linker"
+export HYBRIS_LD_LIBRARY_PATH="${HYBRIS_LD_LIBRARY_PATH:-$bridge/bionic:/system/lib64:/system_ext/lib64:/product/lib64:/vendor/lib64:/vendor/lib64/egl:/vendor/lib64/hw:/odm/lib64:/apex/com.android.runtime/lib64/bionic:/apex/com.android.i18n/lib64:/apex/com.android.tethering/lib64}${HYBRIS_EXTRA_LIB_DIRS:+:$HYBRIS_EXTRA_LIB_DIRS}"
+
+export ANDROID_ROOT="${ANDROID_ROOT:-/system}"
+export ANDROID_DATA="${ANDROID_DATA:-/data}"
+export ANDROID_RUNTIME_ROOT="${ANDROID_RUNTIME_ROOT-}"
+export ANDROID_ART_ROOT="${ANDROID_ART_ROOT:-/apex/com.android.art}"
+export ANDROID_I18N_ROOT="${ANDROID_I18N_ROOT:-/apex/com.android.i18n}"
+export ANDROID_TZDATA_ROOT="${ANDROID_TZDATA_ROOT:-/apex/com.android.tzdata}"
+
+exec "$@"

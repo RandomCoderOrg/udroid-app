@@ -62,6 +62,7 @@ import org.randomcoder.udroid.runtime.DesktopSessionPhase
 import org.randomcoder.udroid.runtime.InstalledRootfs
 import org.randomcoder.udroid.runtime.ProotCompatibilityConfigurationStore
 import org.randomcoder.udroid.runtime.ProotEnvironmentProfileStore
+import org.randomcoder.udroid.runtime.RootfsLaunchOptionsStore
 import org.randomcoder.udroid.runtime.ProotMountProfile
 import org.randomcoder.udroid.runtime.ProotMountProfileValidator
 import org.randomcoder.udroid.runtime.ProotMountResolver
@@ -908,6 +909,9 @@ class MainActivity : ComponentActivity() {
                 runCatching { ProotEnvironmentProfileStore(this@MainActivity).remove(rootfsName) }
                     .exceptionOrNull()
                     ?.let { cleanupWarnings += it.message ?: "environment profile" }
+                runCatching { RootfsLaunchOptionsStore(this@MainActivity).remove(rootfsName) }
+                    .exceptionOrNull()
+                    ?.let { cleanupWarnings += it.message ?: "launch options" }
                 runCatching { app.mountProfiles.remove(rootfsName) }
                     .exceptionOrNull()
                     ?.let { cleanupWarnings += it.message ?: "mount profile" }

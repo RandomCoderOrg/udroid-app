@@ -47,6 +47,12 @@ object ProotApplicationLaunchBuilder {
         val guestEnvironment = ProotEnvironmentResolver.resolve(environmentProfile)
         val managedEnvironment =
             ProotEnvironmentResolver.resolveManagedOverrides(environmentProfile)
+        val launchOptions = RootfsLaunchOptionsStore(context).load(rootfs.name)
+        val backend = launchOptions.backend
+        val chrootNgPath =
+            if (backend == RootfsExecutionBackend.CHROOT_NG) {
+                ChrootNgRuntimeInstaller.install(context).absolutePath
+            } else null
         val prootArguments =
             buildArguments(
                 prootPath = runtime.executable.absolutePath,
@@ -63,6 +69,9 @@ object ProotApplicationLaunchBuilder {
                 mounts = mounts,
                 guestEnvironment = guestEnvironment,
                 managedEnvironment = managedEnvironment,
+                backend = backend,
+                chrootNgPath = chrootNgPath,
+                launchOptions = launchOptions,
             )
         val temporaryDirectory =
             File(context.cacheDir, "proot").apply {
@@ -72,10 +81,8 @@ object ProotApplicationLaunchBuilder {
             }
         return ProotApplicationLaunch(
             command =
-                AndroidExecutableCommand.create(
-                    runtime.executable,
-                    *prootArguments.drop(1).toTypedArray(),
-                ),
+                if (backend == RootfsExecutionBackend.CHROOT_NG) prootArguments else
+                    AndroidExecutableCommand.create(runtime.executable, *prootArguments.drop(1).toTypedArray()),
             workingDirectory = context.filesDir,
             environment =
                 ProotTerminalLaunchBuilder
@@ -108,40 +115,40 @@ object ProotApplicationLaunchBuilder {
             ProotMountResolver.defaults(x11SocketDirectory, audioAuthDirectory),
         guestEnvironment: List<String> = ProotEnvironmentResolver.resolve(),
         managedEnvironment: List<String> = emptyList(),
+        backend: RootfsExecutionBackend = RootfsExecutionBackend.PROOT,
+        chrootNgPath: String? = null,
+        launchOptions: RootfsLaunchOptions = RootfsLaunchOptions(),
     ): List<String> {
         require(applicationArguments.isNotEmpty())
         return buildList {
-            add(prootPath)
-            add("--link2symlink")
-            add("--kill-on-exit")
-            add("--root-id")
-            addProotCompatibilityOptions(compatibility)
-            add("--rootfs=$rootfsPath")
-            addProotBindMounts(mounts)
-            launchProfile?.addBindings(this)
-            add("--cwd=$guestWorkingDirectory")
-            addAll(additionalProotArguments)
-            add("/usr/bin/env")
-            add("-i")
-            add("HOME=$guestHome")
-            add("USER=root")
-            add("LOGNAME=root")
-            add("SHELL=/bin/sh")
-            addAll(guestEnvironment)
-            add("DISPLAY=:0")
-            if (audioAuthDirectory != null) {
-                add("PULSE_SERVER=${AudioEndpoint.GUEST_SERVER}")
-                add("PULSE_COOKIE=${AudioEndpoint.GUEST_AUTH_DIRECTORY}/${AudioEndpoint.COOKIE_NAME}")
+            val guestVariables = buildList {
+                add("HOME=$guestHome")
+                add("USER=root")
+                add("LOGNAME=root")
+                add("SHELL=/bin/sh")
+                addAll(guestEnvironment)
+                add("DISPLAY=:0")
+                if (audioAuthDirectory != null) {
+                    add("PULSE_SERVER=${AudioEndpoint.GUEST_SERVER}")
+                    add("PULSE_COOKIE=${AudioEndpoint.GUEST_AUTH_DIRECTORY}/${AudioEndpoint.COOKIE_NAME}")
+                }
+                add("XDG_CURRENT_DESKTOP=UDROID")
+                add("GDK_BACKEND=x11")
+                add("QT_QPA_PLATFORM=xcb")
             }
-            add("XDG_CURRENT_DESKTOP=UDROID")
-            add("GDK_BACKEND=x11")
-            add("QT_QPA_PLATFORM=xcb")
             val overriddenCommand =
                 ProotEnvironmentResolver.applyManagedOverrides(
                     applicationArguments,
                     managedEnvironment,
                 )
-            addAll(launchProfile?.wrapGuestCommand(overriddenCommand) ?: overriddenCommand)
+            addAll(
+                RootfsExecutionCommand.build(
+                    backend, prootPath, chrootNgPath, rootfsPath, guestWorkingDirectory,
+                    mounts, launchProfile, compatibility, additionalProotArguments,
+                    guestVariables, overriddenCommand,
+                    launchOptions,
+                ),
+            )
         }
     }
 

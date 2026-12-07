@@ -98,7 +98,10 @@ class X11ServerService : Service() {
             )
 
             val startedAt = SystemClock.elapsedRealtime()
-            check(X11NativeBridge.start(arrayOf(":0", "-nolisten", "tcp"))) {
+            // The dev viewer currently stalls on a fence per GPU Present copy.
+            val args = arrayOf(":0", "-nolisten", "tcp") +
+                if (BuildConfig.DEBUG) arrayOf("-disable-gpu-present") else emptyArray()
+            check(X11NativeBridge.start(args)) {
                 "libXlorie rejected the server configuration"
             }
             monitorExecutor.execute {
