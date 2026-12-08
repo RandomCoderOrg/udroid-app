@@ -1,17 +1,17 @@
-# Mali SPHAL in uDroid Dev
+# Mali SPHAL in uDroid
 
-The dev build embeds the pinned [proot-sphal](https://github.com/SaicharanKandukuri/proot-sphal) runtime and exposes **Mali SPHAL (experimental)** on compatible arm64 glibc systems. Its source lock pins ZenFox's Mali_Termux-WSI at `3e23b8cf8c97acb70cae2e5887f0a4995e628e12`. This is an experimental userspace bridge, not a claim of OpenGL conformance or working DRM/KMS.
+The app embeds the pinned [proot-sphal](https://github.com/SaicharanKandukuri/proot-sphal) runtime and exposes **Mali SPHAL (experimental)** on compatible arm64 glibc systems. Its source lock pins ZenFox's Mali_Termux-WSI at `3e23b8cf8c97acb70cae2e5887f0a4995e628e12`. This is an experimental userspace bridge, not a claim of OpenGL conformance or working DRM/KMS.
 
 To reproduce the packaged assets from a local `proot-sphal` checkout with the current `add-missing-support` patches:
 
 ```sh
 git clone https://github.com/SaicharanKandukuri/proot-sphal.git
 cd proot-sphal
-./scripts/build.sh .build/udroid-dev
+./scripts/build.sh .build/udroid
 cd /path/to/udroid-app
-./scripts/package-proot-sphal-dev.sh \
-  /path/to/proot-sphal/.build/udroid-dev/stage/opt/proot-sphal
-./gradlew :app:assembleDev
+./scripts/package-proot-sphal.sh \
+  /path/to/proot-sphal/.build/udroid/stage/opt/proot-sphal
+./gradlew :app:assembleRelease
 ```
 
 The packaging script follows the stage's symlinks into regular APK assets, records a SHA-256 for every file, and includes the upstream license notices. The app verifies the bundle when installing it into private storage. The same launch profile wraps terminal, desktop, and UI-launched app commands and binds the Android vendor partitions. `LD_PRELOAD` initializes libhybris for each dynamically linked guest process; it does not emulate a DRM render node or guarantee that an application's GL/Vulkan feature use works.

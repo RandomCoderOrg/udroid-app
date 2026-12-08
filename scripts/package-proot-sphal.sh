@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-stage=${1:?Usage: package-proot-sphal-dev.sh STAGED_OPT_PROOT_SPHAL}
+stage=${1:?Usage: package-proot-sphal.sh STAGED_OPT_PROOT_SPHAL}
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-destination="$repo/app/src/dev/assets/runtime/arm64-v8a/proot-sphal"
+destination="$repo/app/src/main/assets/runtime/arm64-v8a/proot-sphal"
 [[ -f "$stage/bin/proot-sphal-run" && -f "$stage/share/doc/proot-sphal/source-lock.json" ]] || {
   echo "Expected a complete proot-sphal stage at $stage" >&2
   exit 2

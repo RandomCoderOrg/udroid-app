@@ -170,7 +170,7 @@ val verifyGraphicsRuntimeAssets by
         inputs.dir(runtimeRoot.resolve("virgl-host"))
         inputs.dir(runtimeRoot.resolve("virgl-angle-vulkan"))
         inputs.dir(runtimeRoot.resolve("venus-mesa"))
-        val sphalRoot = file("src/dev/assets/runtime/arm64-v8a/proot-sphal")
+        val sphalRoot = file("src/main/assets/runtime/arm64-v8a/proot-sphal")
         inputs.dir(sphalRoot)
         val chrootNgBinary = file("src/dev/jniLibs/arm64-v8a/libchroot-ng.so")
         val chrootNgNotices = file("src/dev/assets/runtime/arm64-v8a/chroot-ng")

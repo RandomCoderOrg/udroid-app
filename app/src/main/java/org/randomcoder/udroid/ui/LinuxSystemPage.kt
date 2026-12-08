@@ -67,7 +67,6 @@ import org.randomcoder.udroid.runtime.CapabilityResult
 import org.randomcoder.udroid.runtime.DesktopConfiguration
 import org.randomcoder.udroid.runtime.DesktopEnvironment
 import org.randomcoder.udroid.runtime.DesktopGraphicsProfile
-import org.randomcoder.udroid.BuildConfig
 import org.randomcoder.udroid.runtime.DesktopSessionPhase
 import org.randomcoder.udroid.runtime.GFXSTREAM_PROFILE_ENABLED
 import org.randomcoder.udroid.runtime.GraphicsProfileCompatibilityProbe
@@ -1439,17 +1438,15 @@ private fun GraphicsProfileSelector(
             support = support,
             onSelected = onSelected,
         )
-        if (BuildConfig.BUILD_TYPE == "dev") {
-            GraphicsProfileOption(
-                profile = DesktopGraphicsProfile.MALI_SPHAL_EXPERIMENTAL,
-                title = "Mali SPHAL (experimental)",
-                detail = "Use the device's Mali driver for Linux GL, GLES, and Vulkan apps. " +
-                    "Requires a compatible arm64 glibc system; apps may still fail or render incorrectly.",
-                selected = selected,
-                support = support,
-                onSelected = onSelected,
-            )
-        }
+        GraphicsProfileOption(
+            profile = DesktopGraphicsProfile.MALI_SPHAL_EXPERIMENTAL,
+            title = "Mali SPHAL (experimental)",
+            detail = "Use the device's Mali driver for Linux GL, GLES, and Vulkan apps. " +
+                "Requires a compatible arm64 glibc system; apps may still fail or render incorrectly.",
+            selected = selected,
+            support = support,
+            onSelected = onSelected,
+        )
         if ((selected == DesktopGraphicsProfile.VIRGL ||
                 selected == DesktopGraphicsProfile.VIRGL_ANGLE) &&
             support[selected]?.available == true
