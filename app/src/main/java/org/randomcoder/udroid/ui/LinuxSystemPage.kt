@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -85,7 +87,9 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-fun LinuxSystemPage(
+internal fun LinuxSystemPage(
+    section: LinuxSystemSection,
+    onSectionChanged: (LinuxSystemSection) -> Unit,
     rootfsInUse: Boolean?,
     rootfs: InstalledRootfs,
     distro: DistroVariant?,
@@ -125,7 +129,11 @@ fun LinuxSystemPage(
     onResetFilesystem: () -> Unit,
     onDeleteFilesystem: () -> Unit,
 ) {
-    BackHandler(onBack = onBack)
+    val navigateBack = {
+        if (section == LinuxSystemSection.OVERVIEW) onBack()
+        else onSectionChanged(LinuxSystemSection.OVERVIEW)
+    }
+    BackHandler(onBack = navigateBack)
     val context = androidx.compose.ui.platform.LocalContext.current
     val graphicsProfileSupport =
         remember(rootfs.directory.absolutePath) {
@@ -191,6 +199,7 @@ fun LinuxSystemPage(
             !desktopBlocksMaintenance
 
     LazyColumn(
+        state = remember(section) { LazyListState() },
         modifier =
             Modifier
                 .fillMaxSize()
@@ -202,16 +211,22 @@ fun LinuxSystemPage(
                 modifier = Modifier.padding(top = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = navigateBack) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back to Linux systems",
+                        contentDescription = if (section == LinuxSystemSection.OVERVIEW) {
+                            "Back to Linux systems"
+                        } else {
+                            "Back to system overview"
+                        },
                     )
                 }
-                DistroMark(
-                    distribution = distro?.distribution ?: distributionFrom(rootfs.name),
-                    size = 46,
-                )
+                if (section == LinuxSystemSection.OVERVIEW) {
+                    DistroMark(
+                        distribution = distro?.distribution ?: distributionFrom(rootfs.name),
+                        size = 46,
+                    )
+                }
                 Column(
                     modifier =
                         Modifier
@@ -219,487 +234,546 @@ fun LinuxSystemPage(
                             .padding(start = 12.dp),
                 ) {
                     Text(
-                        distro?.releaseName ?: systemTitle(rootfs.name),
+                        if (section == LinuxSystemSection.OVERVIEW) {
+                            distro?.releaseName ?: systemTitle(rootfs.name)
+                        } else {
+                            section.title
+                        },
                         style = MaterialTheme.typography.headlineSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        distro?.let { "${it.experienceName} · ${it.architecture}" }
-                            ?: rootfs.name,
+                        if (section == LinuxSystemSection.OVERVIEW) {
+                            distro?.let { "${it.experienceName} · ${it.architecture}" }
+                                ?: rootfs.name
+                        } else {
+                            distro?.releaseName ?: systemTitle(rootfs.name)
+                        },
                         color = UdroidMuted,
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                UdroidStatusBadge(
-                    label = if (active) "Active" else "Installed",
-                    color = UdroidForest,
-                    background = UdroidSoftGreen,
-                )
-            }
-        }
-
-        item(key = "state") {
-            OperationalStatePanel(
-                snapshot = snapshot,
-                runtimeOwnsSystem = runtimeOwnsSystem || rootfsInUse == true,
-                desktopOwnsSystem = desktopOwnsSystem,
-            )
-        }
-
-        item(key = "actions-label") {
-            UdroidSectionLabel("Open")
-        }
-        item(key = "actions") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SystemAction(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Rounded.Terminal,
-                    label = "Terminal",
-                    onClick = onOpenTerminal,
-                )
-                SystemAction(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Rounded.Apps,
-                    label = "Apps",
-                    onClick = onOpenApps,
-                )
-                SystemAction(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Rounded.DesktopWindows,
-                    label = "Display",
-                    onClick = onOpenDisplay,
-                )
-            }
-        }
-
-        childProcessRestriction?.let { restriction ->
-            item(key = "child-process-restriction") {
-                Surface(
-                    color = UdroidWarningSurface,
-                    shape = MaterialTheme.shapes.large,
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            "Android may close Linux apps",
-                            color = UdroidWarning,
-                            fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            restriction.detail,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        if (restriction.showDeveloperOptionsAction) {
-                            TextButton(onClick = openDeveloperOptions) {
-                                Text("Open Developer options")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item(key = "audio-label") {
-            UdroidSectionLabel(
-                text = "Audio",
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        item(key = "audio-settings") {
-            AudioSettingsPanel(
-                configuration = audioConfiguration,
-                runtimeRunning = runtimeOwnsSystem && snapshot.phase == RuntimePhase.RUNNING,
-                message = audioConfigurationMessage,
-                onOutputChanged = onAudioOutputChanged,
-                onMicrophoneChanged = onMicrophoneChanged,
-            )
-        }
-
-        item(key = "graphics-label") {
-            UdroidSectionLabel(
-                text = "Graphics",
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        item(key = "graphics-settings") {
-            Surface(
-                color = Color.Transparent,
-                border = BorderStroke(1.dp, UdroidLine),
-                shape = MaterialTheme.shapes.medium,
-            ) {
-                GraphicsProfileSelector(
-                    selected = configuration.graphicsProfile,
-                    virglServerMode = configuration.virglServerMode,
-                    support = graphicsProfileSupport,
-                    runtimeRunning =
-                        runtimeOwnsSystem && snapshot.phase == RuntimePhase.RUNNING,
-                    desktopRunning = desktopRunning,
-                    onSelected = onGraphicsProfileChanged,
-                    onVirglServerModeSelected = onVirglServerModeChanged,
-                )
-            }
-        }
-
-        item(key = "desktop-label") {
-            UdroidSectionLabel(
-                text = "Desktop session",
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        item(key = "display-owner") {
-            DisplayOwnerRow(snapshot = snapshot)
-        }
-
-        when {
-            scanLoading -> {
-                item(key = "desktop-loading") {
-                    Row(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp))
-                        Text(
-                            "Looking for installed desktops…",
-                            modifier = Modifier.padding(start = 12.dp),
-                            color = UdroidMuted,
-                        )
-                    }
-                }
-            }
-            environments.isEmpty() -> {
-                item(key = "desktop-empty") {
-                    Surface(
-                        color = UdroidRaised,
-                        shape = MaterialTheme.shapes.medium,
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text(
-                                "No desktop found",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                scanMessage
-                                    ?: "Install XFCE, Plasma, or MATE, then scan again",
-                                color = UdroidMuted,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-                }
-            }
-            else -> {
-                items(
-                    items = environments,
-                    key = DesktopEnvironment::id,
-                ) { environment ->
-                    DesktopEnvironmentRow(
-                        environment = environment,
-                        selected = environment.id == selectedEnvironment?.id,
-                        running = desktopOwnsSystem && environment.id == desktop.environmentId,
-                        onSelect = { onSelectEnvironment(environment.id) },
+                if (section == LinuxSystemSection.OVERVIEW) {
+                    UdroidStatusBadge(
+                        label = if (active) "Active" else "Installed",
+                        color = UdroidForest,
+                        background = UdroidSoftGreen,
                     )
                 }
             }
         }
 
-        if (selectedEnvironment != null) {
-            item(key = "desktop-settings") {
-                DesktopSettingsPanel(
-                    environment = selectedEnvironment,
-                    configuration = configuration,
-                    desktopRunning = desktopRunning,
-                    onCompositingChanged = onCompositingChanged,
-                    onTouchScaleChanged = onTouchScaleChanged,
+        if (section == LinuxSystemSection.OVERVIEW) {
+            item(key = "state") {
+                OperationalStatePanel(
+                    snapshot = snapshot,
+                    runtimeOwnsSystem = runtimeOwnsSystem || rootfsInUse == true,
+                    desktopOwnsSystem = desktopOwnsSystem,
                 )
             }
-            item(key = "desktop-controls") {
+
+            item(key = "actions-label") {
+                UdroidSectionLabel("Open")
+            }
+            item(key = "actions") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    when {
-                        desktopRunning -> {
-                            OutlinedButton(
-                                modifier = Modifier.weight(1f),
-                                onClick = onStopDesktop,
-                                enabled = !desktopBusy,
-                            ) {
-                                Icon(Icons.Rounded.Stop, contentDescription = null)
-                                Text("Stop", modifier = Modifier.padding(start = 6.dp))
-                            }
-                            Button(
-                                modifier = Modifier.weight(1f),
-                                onClick = onRestartDesktop,
-                                enabled = !desktopBusy,
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null)
-                                Text("Restart", modifier = Modifier.padding(start = 6.dp))
+                    SystemAction(
+                        modifier = Modifier.weight(1f),
+                        icon = Icons.Rounded.Terminal,
+                        label = "Terminal",
+                        onClick = onOpenTerminal,
+                    )
+                    SystemAction(
+                        modifier = Modifier.weight(1f),
+                        icon = Icons.Rounded.Apps,
+                        label = "Apps",
+                        onClick = onOpenApps,
+                    )
+                    SystemAction(
+                        modifier = Modifier.weight(1f),
+                        icon = Icons.Rounded.DesktopWindows,
+                        label = "Display",
+                        onClick = onOpenDisplay,
+                    )
+                }
+            }
+
+            childProcessRestriction?.let { restriction ->
+                item(key = "child-process-restriction") {
+                    Surface(
+                        color = UdroidWarningSurface,
+                        shape = MaterialTheme.shapes.large,
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                "Android may close Linux apps",
+                                color = UdroidWarning,
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                restriction.detail,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            if (restriction.showDeveloperOptionsAction) {
+                                TextButton(onClick = openDeveloperOptions) {
+                                    Text("Open Developer options")
+                                }
                             }
                         }
-                        else -> {
-                            Button(
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = onStartDesktop,
-                                enabled = !desktopBusy,
-                            ) {
-                                Icon(Icons.Rounded.DesktopWindows, contentDescription = null)
+                    }
+                }
+            }
+
+            item(key = "desktop-overview") {
+                Surface(
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, UdroidLine),
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Desktop session", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    when (desktop.phase) {
-                                        DesktopSessionPhase.STARTING -> "Starting desktop…"
-                                        DesktopSessionPhase.STOPPING -> "Stopping desktop…"
-                                        else -> "Start ${selectedEnvironment.name}"
+                                    when {
+                                        scanLoading -> "Looking for installed desktops…"
+                                        selectedEnvironment == null -> "No desktop found"
+                                        desktopRunning -> "${selectedEnvironment.name} is running"
+                                        else -> selectedEnvironment.name
                                     },
-                                    modifier = Modifier.padding(start = 8.dp),
+                                    color = UdroidMuted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            TextButton(onClick = { onSectionChanged(LinuxSystemSection.DESKTOP) }) {
+                                Text("Configure")
+                            }
+                        }
+                        if (selectedEnvironment != null) {
+                            DesktopControls(
+                                environment = selectedEnvironment,
+                                phase = desktop.phase,
+                                running = desktopRunning,
+                                busy = desktopBusy,
+                                onStart = onStartDesktop,
+                                onStop = onStopDesktop,
+                                onRestart = onRestartDesktop,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "configure-label") {
+                UdroidSectionLabel("Configure", modifier = Modifier.padding(top = 4.dp))
+            }
+            item(key = "graphics-link") {
+                UdroidToolRow(
+                    icon = Icons.Rounded.Settings,
+                    title = "Graphics",
+                    subtitle = when (configuration.graphicsProfile) {
+                        DesktopGraphicsProfile.STANDARD -> "Automatic"
+                        DesktopGraphicsProfile.SOFTWARE -> "Software"
+                        DesktopGraphicsProfile.ZINK -> "Zink"
+                        DesktopGraphicsProfile.VIRGL -> "VirGL"
+                        DesktopGraphicsProfile.VIRGL_ANGLE -> "VirGL + ANGLE"
+                        DesktopGraphicsProfile.VENUS_EXPERIMENTAL -> "Venus (experimental)"
+                        DesktopGraphicsProfile.MALI_SPHAL_EXPERIMENTAL -> "Mali SPHAL (experimental)"
+                        DesktopGraphicsProfile.GFXSTREAM_EXPERIMENTAL -> "gfxstream (experimental)"
+                    },
+                    onClick = { onSectionChanged(LinuxSystemSection.GRAPHICS) },
+                )
+            }
+            item(key = "access-link") {
+                UdroidToolRow(
+                    icon = Icons.Rounded.Code,
+                    title = "Audio and file access",
+                    subtitle = "Speaker, microphone, mounts, environment",
+                    onClick = { onSectionChanged(LinuxSystemSection.ACCESS) },
+                )
+            }
+            item(key = "system-link") {
+                UdroidToolRow(
+                    icon = Icons.Rounded.Storage,
+                    title = "System settings",
+                    subtitle = "Launch options, compatibility, storage",
+                    onClick = { onSectionChanged(LinuxSystemSection.SYSTEM) },
+                )
+            }
+        }
+
+        if (section == LinuxSystemSection.ACCESS) {
+            item(key = "audio-label") {
+                UdroidSectionLabel(
+                    text = "Audio",
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            item(key = "audio-settings") {
+                AudioSettingsPanel(
+                    configuration = audioConfiguration,
+                    runtimeRunning = runtimeOwnsSystem && snapshot.phase == RuntimePhase.RUNNING,
+                    message = audioConfigurationMessage,
+                    onOutputChanged = onAudioOutputChanged,
+                    onMicrophoneChanged = onMicrophoneChanged,
+                )
+            }
+        }
+
+        if (section == LinuxSystemSection.GRAPHICS) {
+            item(key = "graphics-settings") {
+                Surface(
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, UdroidLine),
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    GraphicsProfileSelector(
+                        selected = configuration.graphicsProfile,
+                        virglServerMode = configuration.virglServerMode,
+                        support = graphicsProfileSupport,
+                        runtimeRunning =
+                            runtimeOwnsSystem && snapshot.phase == RuntimePhase.RUNNING,
+                        desktopRunning = desktopRunning,
+                        onSelected = onGraphicsProfileChanged,
+                        onVirglServerModeSelected = onVirglServerModeChanged,
+                    )
+                }
+            }
+        }
+
+        if (section == LinuxSystemSection.DESKTOP) {
+            item(key = "display-owner") {
+                DisplayOwnerRow(snapshot = snapshot)
+            }
+
+            if (selectedEnvironment != null) {
+                item(key = "desktop-controls") {
+                    DesktopControls(
+                        environment = selectedEnvironment,
+                        phase = desktop.phase,
+                        running = desktopRunning,
+                        busy = desktopBusy,
+                        onStart = onStartDesktop,
+                        onStop = onStopDesktop,
+                        onRestart = onRestartDesktop,
+                    )
+                }
+            }
+
+            when {
+                scanLoading -> {
+                    item(key = "desktop-loading") {
+                        Row(
+                            modifier = Modifier.padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                            Text(
+                                "Looking for installed desktops…",
+                                modifier = Modifier.padding(start = 12.dp),
+                                color = UdroidMuted,
+                            )
+                        }
+                    }
+                }
+                environments.isEmpty() -> {
+                    item(key = "desktop-empty") {
+                        Surface(
+                            color = UdroidRaised,
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Text(
+                                    "No desktop found",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    scanMessage
+                                        ?: "Install XFCE, Plasma, or MATE, then scan again",
+                                    color = UdroidMuted,
+                                    style = MaterialTheme.typography.bodySmall,
                                 )
                             }
                         }
                     }
                 }
+                else -> {
+                    items(
+                        items = environments,
+                        key = DesktopEnvironment::id,
+                    ) { environment ->
+                        DesktopEnvironmentRow(
+                            environment = environment,
+                            selected = environment.id == selectedEnvironment?.id,
+                            running = desktopOwnsSystem && environment.id == desktop.environmentId,
+                            onSelect = { onSelectEnvironment(environment.id) },
+                        )
+                    }
+                }
+            }
+
+            if (selectedEnvironment != null) {
+                item(key = "desktop-settings") {
+                    DesktopSettingsPanel(
+                        environment = selectedEnvironment,
+                        configuration = configuration,
+                        desktopRunning = desktopRunning,
+                        onCompositingChanged = onCompositingChanged,
+                        onTouchScaleChanged = onTouchScaleChanged,
+                    )
+                }
             }
         }
 
-        item(key = "system-label") {
-            UdroidSectionLabel(
-                text = "System",
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        item(key = "system-facts") {
-            Surface(
-                color = Color.Transparent,
-                border = BorderStroke(1.dp, UdroidLine),
-                shape = MaterialTheme.shapes.medium,
-            ) {
-                Column {
-                    FactRow(
-                        "Space used",
-                        when {
-                            storageLoading -> "Calculating…"
-                            occupiedBytes != null -> formatCompactBytes(occupiedBytes)
-                            else -> "Unavailable"
-                        },
-                    )
-                    HorizontalDivider(color = UdroidLine)
-                    FactRow(
-                        "Installed",
-                        DateFormat.getDateTimeInstance(
-                            DateFormat.MEDIUM,
-                            DateFormat.SHORT,
-                        ).format(Date(rootfs.readyAtEpochMs)),
-                    )
-                    distro?.let {
+        if (section == LinuxSystemSection.SYSTEM) {
+            item(key = "system-label") {
+                UdroidSectionLabel(
+                    text = "Details",
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            item(key = "system-facts") {
+                Surface(
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, UdroidLine),
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Column {
+                        FactRow(
+                            "Space used",
+                            when {
+                                storageLoading -> "Calculating…"
+                                occupiedBytes != null -> formatCompactBytes(occupiedBytes)
+                                else -> "Unavailable"
+                            },
+                        )
                         HorizontalDivider(color = UdroidLine)
-                        FactRow("Architecture", it.architecture)
+                        FactRow(
+                            "Installed",
+                            DateFormat.getDateTimeInstance(
+                                DateFormat.MEDIUM,
+                                DateFormat.SHORT,
+                            ).format(Date(rootfs.readyAtEpochMs)),
+                        )
+                        distro?.let {
+                            HorizontalDivider(color = UdroidLine)
+                            FactRow("Architecture", it.architecture)
+                        }
                     }
                 }
             }
         }
 
-        item(key = "mounts-label") {
-            UdroidSectionLabel(
-                text = "File access",
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        item(key = "mounts-settings") {
-            MountProfilePanel(
-                profile = mountProfile,
-                enabled = maintenanceEnabled,
-                crashed =
-                    snapshot.rootfsName == rootfs.name &&
-                        snapshot.phase == RuntimePhase.CRASHED,
-                message = null,
-                onConfigure = onConfigureMounts,
-                onRetry = onOpenTerminal,
-            )
-        }
+        if (section == LinuxSystemSection.ACCESS) {
+            item(key = "mounts-label") {
+                UdroidSectionLabel(
+                    text = "File access",
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            item(key = "mounts-settings") {
+                MountProfilePanel(
+                    profile = mountProfile,
+                    enabled = maintenanceEnabled,
+                    crashed =
+                        snapshot.rootfsName == rootfs.name &&
+                            snapshot.phase == RuntimePhase.CRASHED,
+                    message = null,
+                    onConfigure = onConfigureMounts,
+                    onRetry = onOpenTerminal,
+                )
+            }
 
-        item(key = "environment-label") {
-            UdroidSectionLabel(
-                text = "Environment",
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        item(key = "environment-settings") {
-            EnvironmentProfilePanel(
-                profile = environmentProfile,
-                runtimeRunning = runtimeOwnsSystem && snapshot.phase == RuntimePhase.RUNNING,
-                onConfigure = onConfigureEnvironment,
-            )
-        }
-
-        item(key = "launch-options") {
-            Surface(
-                modifier = Modifier.clickable(onClick = onConfigureLaunch),
-                color = Color.Transparent,
-                border = BorderStroke(1.dp, UdroidLine),
-                shape = MaterialTheme.shapes.medium,
-            ) {
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("Launch options") },
-                    supportingContent = { Text("Choose the backend and arguments for this Linux system") },
-                    leadingContent = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                    trailingContent = { Icon(Icons.Rounded.ChevronRight, contentDescription = null) },
+            item(key = "environment-label") {
+                UdroidSectionLabel(
+                    text = "Environment",
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            item(key = "environment-settings") {
+                EnvironmentProfilePanel(
+                    profile = environmentProfile,
+                    runtimeRunning = runtimeOwnsSystem && snapshot.phase == RuntimePhase.RUNNING,
+                    onConfigure = onConfigureEnvironment,
                 )
             }
         }
 
-        item(key = "compatibility-label") {
-            UdroidSectionLabel(
-                text = "PRoot compatibility",
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        item(key = "compatibility-settings") {
-            ProotCompatibilityPanel(
-                configuration = compatibility,
-                message = compatibilityMessage,
-                onChange = { updated ->
-                    runCatching { compatibilityStore.save(rootfs.name, updated) }
-                        .onSuccess {
-                            compatibility = it
-                            compatibilityMessage = "Saved · New launches use changes"
-                        }.onFailure {
-                            compatibilityMessage =
-                                it.message ?: "Could not save PRoot compatibility settings"
-                        }
-                },
-            )
-        }
+        if (section == LinuxSystemSection.SYSTEM) {
+            item(key = "launch-options") {
+                Surface(
+                    modifier = Modifier.clickable(onClick = onConfigureLaunch),
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, UdroidLine),
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    ListItem(
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        headlineContent = { Text("Launch options") },
+                        supportingContent = { Text("Choose the backend and arguments for this Linux system") },
+                        leadingContent = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                        trailingContent = { Icon(Icons.Rounded.ChevronRight, contentDescription = null) },
+                    )
+                }
+            }
 
-        item(key = "filesystem-label") {
-            UdroidSectionLabel(
-                text = "Storage",
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        item(key = "filesystem-actions") {
-            Surface(
-                color = Color.Transparent,
-                border = BorderStroke(1.dp, UdroidLine),
-                shape = MaterialTheme.shapes.medium,
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        "Manage this Linux system",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Text(
-                        when {
-                            maintenanceInProgress ->
-                                maintenanceMessage ?: "Changing the Linux system…"
-                            rootfsInUse == null -> "Connecting to the Linux service…"
-                            runtimeBlocksMaintenance || desktopBlocksMaintenance ->
-                                "Close this system’s terminals, apps and desktop before resetting or deleting it"
-                            !resetAvailable ->
-                                "Reset isn’t available because the original image source is missing. " +
-                                    "You can still delete this system."
-                            else ->
-                                "Reset installs a fresh copy. Delete removes this Linux system."
-                        },
-                        modifier = Modifier.padding(top = 4.dp),
-                        color = UdroidMuted,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (maintenanceInProgress) {
-                        CircularProgressIndicator(
-                            modifier =
-                                Modifier
-                                    .padding(top = 14.dp)
-                                    .size(22.dp),
-                            strokeWidth = 2.dp,
+            item(key = "compatibility-label") {
+                UdroidSectionLabel(
+                    text = "PRoot compatibility",
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            item(key = "compatibility-settings") {
+                ProotCompatibilityPanel(
+                    configuration = compatibility,
+                    message = compatibilityMessage,
+                    onChange = { updated ->
+                        runCatching { compatibilityStore.save(rootfs.name, updated) }
+                            .onSuccess {
+                                compatibility = it
+                                compatibilityMessage = "Saved · New launches use changes"
+                            }.onFailure {
+                                compatibilityMessage =
+                                    it.message ?: "Could not save PRoot compatibility settings"
+                            }
+                    },
+                )
+            }
+
+            item(key = "filesystem-label") {
+                UdroidSectionLabel(
+                    text = "Storage",
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            item(key = "filesystem-actions") {
+                Surface(
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, UdroidLine),
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            "Manage this Linux system",
+                            style = MaterialTheme.typography.titleSmall,
                         )
-                    } else if (runtimeBlocksMaintenance || desktopBlocksMaintenance) {
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (runtimeBlocksMaintenance) {
-                                OutlinedButton(
-                                    modifier = Modifier.weight(1f),
-                                    enabled = !runtimeStopping,
-                                    onClick = onStopTerminal,
-                                ) {
-                                    if (runtimeStopping) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp,
-                                        )
-                                    } else {
-                                        Icon(Icons.Rounded.Stop, contentDescription = null)
-                                    }
-                                    Text(
-                                        if (runtimeStopping) "Stopping…" else "Stop all sessions",
-                                        modifier = Modifier.padding(start = 6.dp),
-                                    )
-                                }
-                            }
-                            if (desktopBlocksMaintenance) {
-                                OutlinedButton(
-                                    modifier = Modifier.weight(1f),
-                                    onClick = onStopDesktop,
-                                ) {
-                                    Icon(Icons.Rounded.Stop, contentDescription = null)
-                                    Text(
-                                        "Stop desktop",
-                                        modifier = Modifier.padding(start = 6.dp),
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                modifier = Modifier.weight(1f),
-                                enabled = maintenanceEnabled && resetAvailable,
-                                onClick = {
-                                    confirmation = FilesystemConfirmation.RESET
-                                },
-                            ) {
-                                Icon(Icons.Rounded.RestartAlt, contentDescription = null)
-                                Text("Reset", modifier = Modifier.padding(start = 6.dp))
-                            }
-                            TextButton(
-                                modifier = Modifier.weight(1f),
-                                enabled = maintenanceEnabled,
-                                colors =
-                                    ButtonDefaults.textButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error,
-                                    ),
-                                onClick = {
-                                    confirmation = FilesystemConfirmation.DELETE
-                                },
-                            ) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null)
-                                Text("Delete", modifier = Modifier.padding(start = 6.dp))
-                            }
-                        }
-                    }
-                    maintenanceMessage
-                        ?.takeIf { !maintenanceInProgress }
-                        ?.let { message ->
-                            Text(
-                                message,
-                                modifier = Modifier.padding(top = 8.dp),
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
+                        Text(
+                            when {
+                                maintenanceInProgress ->
+                                    maintenanceMessage ?: "Changing the Linux system…"
+                                rootfsInUse == null -> "Connecting to the Linux service…"
+                                runtimeBlocksMaintenance || desktopBlocksMaintenance ->
+                                    "Close this system’s terminals, apps and desktop before resetting or deleting it"
+                                !resetAvailable ->
+                                    "Reset isn’t available because the original image source is missing. " +
+                                        "You can still delete this system."
+                                else ->
+                                    "Reset installs a fresh copy. Delete removes this Linux system."
+                            },
+                            modifier = Modifier.padding(top = 4.dp),
+                            color = UdroidMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (maintenanceInProgress) {
+                            CircularProgressIndicator(
+                                modifier =
+                                    Modifier
+                                        .padding(top = 14.dp)
+                                        .size(22.dp),
+                                strokeWidth = 2.dp,
                             )
+                        } else if (runtimeBlocksMaintenance || desktopBlocksMaintenance) {
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (runtimeBlocksMaintenance) {
+                                    OutlinedButton(
+                                        modifier = Modifier.weight(1f),
+                                        enabled = !runtimeStopping,
+                                        onClick = onStopTerminal,
+                                    ) {
+                                        if (runtimeStopping) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                        } else {
+                                            Icon(Icons.Rounded.Stop, contentDescription = null)
+                                        }
+                                        Text(
+                                            if (runtimeStopping) "Stopping…" else "Stop all sessions",
+                                            modifier = Modifier.padding(start = 6.dp),
+                                        )
+                                    }
+                                }
+                                if (desktopBlocksMaintenance) {
+                                    OutlinedButton(
+                                        modifier = Modifier.weight(1f),
+                                        onClick = onStopDesktop,
+                                    ) {
+                                        Icon(Icons.Rounded.Stop, contentDescription = null)
+                                        Text(
+                                            "Stop desktop",
+                                            modifier = Modifier.padding(start = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    modifier = Modifier.weight(1f),
+                                    enabled = maintenanceEnabled && resetAvailable,
+                                    onClick = {
+                                        confirmation = FilesystemConfirmation.RESET
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.RestartAlt, contentDescription = null)
+                                    Text("Reset", modifier = Modifier.padding(start = 6.dp))
+                                }
+                                TextButton(
+                                    modifier = Modifier.weight(1f),
+                                    enabled = maintenanceEnabled,
+                                    colors =
+                                        ButtonDefaults.textButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error,
+                                        ),
+                                    onClick = {
+                                        confirmation = FilesystemConfirmation.DELETE
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null)
+                                    Text("Delete", modifier = Modifier.padding(start = 6.dp))
+                                }
+                            }
                         }
+                        maintenanceMessage
+                            ?.takeIf { !maintenanceInProgress }
+                            ?.let { message ->
+                                Text(
+                                    message,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                    }
                 }
             }
         }
@@ -846,6 +920,65 @@ private fun EnvironmentProfilePanel(
 private enum class FilesystemConfirmation {
     RESET,
     DELETE,
+}
+
+internal enum class LinuxSystemSection(val title: String) {
+    OVERVIEW("Overview"),
+    DESKTOP("Desktop session"),
+    GRAPHICS("Graphics"),
+    ACCESS("Audio and file access"),
+    SYSTEM("System settings"),
+}
+
+@Composable
+private fun DesktopControls(
+    environment: DesktopEnvironment,
+    phase: DesktopSessionPhase,
+    running: Boolean,
+    busy: Boolean,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onRestart: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (running) {
+            OutlinedButton(
+                modifier = Modifier.weight(1f),
+                onClick = onStop,
+                enabled = !busy,
+            ) {
+                Icon(Icons.Rounded.Stop, contentDescription = null)
+                Text("Stop", modifier = Modifier.padding(start = 6.dp))
+            }
+            Button(
+                modifier = Modifier.weight(1f),
+                onClick = onRestart,
+                enabled = !busy,
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null)
+                Text("Restart", modifier = Modifier.padding(start = 6.dp))
+            }
+        } else {
+            Button(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onStart,
+                enabled = !busy,
+            ) {
+                Icon(Icons.Rounded.DesktopWindows, contentDescription = null)
+                Text(
+                    when (phase) {
+                        DesktopSessionPhase.STARTING -> "Starting desktop…"
+                        DesktopSessionPhase.STOPPING -> "Stopping desktop…"
+                        else -> "Start ${environment.name}"
+                    },
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+        }
+    }
 }
 
 @Composable

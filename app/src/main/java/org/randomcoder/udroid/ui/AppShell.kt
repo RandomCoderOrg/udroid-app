@@ -693,6 +693,9 @@ private fun ManagementPane(
     val effectsMotion = UdroidMotion.defaultEffects<Float>()
     val fastEffectsMotion = UdroidMotion.fastEffects<Float>()
     val slowEffectsMotion = UdroidMotion.slowEffects<Float>()
+    var systemSection by remember(selectedSystemRootfsName ?: installedRootfsName) {
+        mutableStateOf(LinuxSystemSection.OVERVIEW)
+    }
 
     Column(modifier = modifier.fillMaxHeight()) {
         Box(
@@ -995,6 +998,8 @@ private fun ManagementPane(
                                     }.getOrNull() ?: selectedRootfs.name
                                 }
                             LinuxSystemPage(
+                                section = systemSection,
+                                onSectionChanged = { systemSection = it },
                                 rootfs = selectedRootfs,
                                 rootfsInUse = selectedRootfsInUse,
                                 distro = selectedDistro,
@@ -1024,6 +1029,7 @@ private fun ManagementPane(
                                 occupiedBytes = rootfsOccupiedBytes,
                                 storageLoading = rootfsStorageLoading,
                                 onBack = {
+                                    systemSection = LinuxSystemSection.OVERVIEW
                                     onDestinationSelected(UdroidDestination.DISTROS)
                                 },
                                 onOpenTerminal = {
