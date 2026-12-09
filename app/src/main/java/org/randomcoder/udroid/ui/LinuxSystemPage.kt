@@ -7,12 +7,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,7 +50,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -145,6 +151,10 @@ internal fun LinuxSystemPage(
     var confirmation by remember(rootfs.name) {
         mutableStateOf<FilesystemConfirmation?>(null)
     }
+    var stoppingSessions by remember(rootfs.name) { mutableStateOf(false) }
+    LaunchedEffect(rootfsInUse) {
+        if (rootfsInUse == false) stoppingSessions = false
+    }
     val mountProfile = remember(rootfs.name) {
         runCatching { mountProfileStore.load(rootfs.name) }
             .getOrDefault(ProotMountProfile())
@@ -184,6 +194,11 @@ internal fun LinuxSystemPage(
             )
     val runtimeStopping =
         snapshot.rootfsName == rootfs.name && snapshot.phase == RuntimePhase.STOPPING
+    val sessionStopping = stoppingSessions || runtimeStopping
+    val requestStopSessions: () -> Unit = {
+        stoppingSessions = true
+        onStopTerminal()
+    }
     val desktopBlocksMaintenance =
         desktop.rootfsName == rootfs.name &&
             desktop.phase in
@@ -276,29 +291,14 @@ internal fun LinuxSystemPage(
                 UdroidSectionLabel("Open")
             }
             item(key = "actions") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SystemAction(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Rounded.Terminal,
-                        label = "Terminal",
-                        onClick = onOpenTerminal,
-                    )
-                    SystemAction(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Rounded.Apps,
-                        label = "Apps",
-                        onClick = onOpenApps,
-                    )
-                    SystemAction(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Rounded.DesktopWindows,
-                        label = "Display",
-                        onClick = onOpenDisplay,
-                    )
-                }
+                SystemActionBar(
+                    actions =
+                        listOf(
+                            SystemActionSpec(Icons.Rounded.Terminal, "Terminal", onOpenTerminal),
+                            SystemActionSpec(Icons.Rounded.Apps, "Apps", onOpenApps),
+                            SystemActionSpec(Icons.Rounded.DesktopWindows, "Display", onOpenDisplay),
+                        ),
+                )
             }
 
             childProcessRestriction?.let { restriction ->
@@ -329,71 +329,58 @@ internal fun LinuxSystemPage(
                 }
             }
 
-            item(key = "desktop-overview") {
-                Surface(
-                    color = Color.Transparent,
-                    border = BorderStroke(1.dp, UdroidLine),
-                    shape = MaterialTheme.shapes.medium,
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Desktop session", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    when {
-                                        scanLoading -> "Looking for installed desktops…"
-                                        selectedEnvironment == null -> "No desktop found"
-                                        desktopRunning -> "${selectedEnvironment.name} is running"
-                                        else -> selectedEnvironment.name
-                                    },
-                                    color = UdroidMuted,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            TextButton(onClick = { onSectionChanged(LinuxSystemSection.DESKTOP) }) {
-                                Text("Configure")
-                            }
-                        }
-                        if (selectedEnvironment != null) {
-                            DesktopControls(
-                                environment = selectedEnvironment,
-                                phase = desktop.phase,
-                                running = desktopRunning,
-                                busy = desktopBusy,
-                                onStart = onStartDesktop,
-                                onStop = onStopDesktop,
-                                onRestart = onRestartDesktop,
-                            )
-                        }
-                    }
-                }
+            item(key = "sessions-label") {
+                UdroidSectionLabel("Sessions", modifier = Modifier.padding(top = 4.dp))
+            }
+            item(key = "sessions") {
+                SystemSessionsCard(
+                    scanning = scanLoading,
+                    environment = selectedEnvironment,
+                    desktopPhase = desktop.phase,
+                    desktopRunning = desktopRunning,
+                    desktopBusy = desktopBusy,
+                    linuxRunning = rootfsInUse == true,
+                    linuxStopping = sessionStopping,
+                    onConfigureDesktop = { onSectionChanged(LinuxSystemSection.DESKTOP) },
+                    onStartDesktop = onStartDesktop,
+                    onStopDesktop = onStopDesktop,
+                    onRestartDesktop = onRestartDesktop,
+                    onStopLinux = requestStopSessions,
+                )
             }
 
-            item(key = "configure-label") {
-                UdroidSectionLabel("Configure", modifier = Modifier.padding(top = 4.dp))
+            val environmentChanged =
+                environmentProfile.defaultOverrides.size +
+                    environmentProfile.managedOverrides.size +
+                    environmentProfile.customVariables.size
+            item(key = "settings-label") {
+                UdroidSectionLabel("Settings", modifier = Modifier.padding(top = 4.dp))
+            }
+            item(key = "environment-link") {
+                UdroidToolRow(
+                    icon = Icons.Rounded.Code,
+                    title = "Environment variables",
+                    subtitle =
+                        buildString {
+                            append(if (environmentChanged == 0) "Defaults" else "$environmentChanged changed")
+                            append(" · Applies to new launches")
+                        },
+                    onClick = onConfigureEnvironment,
+                )
             }
             item(key = "graphics-link") {
                 UdroidToolRow(
                     icon = Icons.Rounded.Settings,
                     title = "Graphics",
-                    subtitle = when (configuration.graphicsProfile) {
-                        DesktopGraphicsProfile.STANDARD -> "Automatic"
-                        DesktopGraphicsProfile.SOFTWARE -> "Software"
-                        DesktopGraphicsProfile.ZINK -> "Zink"
-                        DesktopGraphicsProfile.VIRGL -> "VirGL"
-                        DesktopGraphicsProfile.VIRGL_ANGLE -> "VirGL + ANGLE"
-                        DesktopGraphicsProfile.VENUS_EXPERIMENTAL -> "Venus (experimental)"
-                        DesktopGraphicsProfile.MALI_SPHAL_EXPERIMENTAL -> "Mali SPHAL (experimental)"
-                        DesktopGraphicsProfile.GFXSTREAM_EXPERIMENTAL -> "gfxstream (experimental)"
-                    },
+                    subtitle = graphicsProfileLabel(configuration.graphicsProfile),
                     onClick = { onSectionChanged(LinuxSystemSection.GRAPHICS) },
                 )
             }
             item(key = "access-link") {
                 UdroidToolRow(
-                    icon = Icons.Rounded.Code,
+                    icon = Icons.Rounded.Tune,
                     title = "Audio and file access",
-                    subtitle = "Speaker, microphone, mounts, environment",
+                    subtitle = "Speaker, microphone, mounts",
                     onClick = { onSectionChanged(LinuxSystemSection.ACCESS) },
                 )
             }
@@ -451,18 +438,20 @@ internal fun LinuxSystemPage(
                 DisplayOwnerRow(snapshot = snapshot)
             }
 
-            if (selectedEnvironment != null) {
-                item(key = "desktop-controls") {
-                    DesktopControls(
-                        environment = selectedEnvironment,
-                        phase = desktop.phase,
-                        running = desktopRunning,
-                        busy = desktopBusy,
-                        onStart = onStartDesktop,
-                        onStop = onStopDesktop,
-                        onRestart = onRestartDesktop,
-                    )
-                }
+            item(key = "desktop-controls") {
+                SystemSessionsCard(
+                    scanning = scanLoading,
+                    environment = selectedEnvironment,
+                    desktopPhase = desktop.phase,
+                    desktopRunning = desktopRunning,
+                    desktopBusy = desktopBusy,
+                    linuxRunning = false,
+                    linuxStopping = false,
+                    onStartDesktop = onStartDesktop,
+                    onStopDesktop = onStopDesktop,
+                    onRestartDesktop = onRestartDesktop,
+                    onStopLinux = {},
+                )
             }
 
             when {
@@ -588,20 +577,6 @@ internal fun LinuxSystemPage(
                     onRetry = onOpenTerminal,
                 )
             }
-
-            item(key = "environment-label") {
-                UdroidSectionLabel(
-                    text = "Environment",
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            item(key = "environment-settings") {
-                EnvironmentProfilePanel(
-                    profile = environmentProfile,
-                    runtimeRunning = runtimeOwnsSystem && snapshot.phase == RuntimePhase.RUNNING,
-                    onConfigure = onConfigureEnvironment,
-                )
-            }
         }
 
         if (section == LinuxSystemSection.SYSTEM) {
@@ -698,10 +673,10 @@ internal fun LinuxSystemPage(
                                 if (runtimeBlocksMaintenance) {
                                     OutlinedButton(
                                         modifier = Modifier.weight(1f),
-                                        enabled = !runtimeStopping,
-                                        onClick = onStopTerminal,
+                                        enabled = !sessionStopping,
+                                        onClick = requestStopSessions,
                                     ) {
-                                        if (runtimeStopping) {
+                                        if (sessionStopping) {
                                             CircularProgressIndicator(
                                                 modifier = Modifier.size(18.dp),
                                                 strokeWidth = 2.dp,
@@ -710,7 +685,7 @@ internal fun LinuxSystemPage(
                                             Icon(Icons.Rounded.Stop, contentDescription = null)
                                         }
                                         Text(
-                                            if (runtimeStopping) "Stopping…" else "Stop all sessions",
+                                            if (sessionStopping) "Stopping…" else "Stop sessions",
                                             modifier = Modifier.padding(start = 6.dp),
                                         )
                                     }
@@ -877,44 +852,17 @@ private fun ProotCompatibilityPanel(
     }
 }
 
-@Composable
-private fun EnvironmentProfilePanel(
-    profile: ProotEnvironmentProfile,
-    runtimeRunning: Boolean,
-    onConfigure: () -> Unit,
-) {
-    val changed =
-        profile.defaultOverrides.size +
-            profile.managedOverrides.size +
-            profile.customVariables.size
-    Surface(
-        modifier = Modifier.clickable(onClick = onConfigure),
-        color = Color.Transparent,
-        border = BorderStroke(1.dp, UdroidLine),
-        shape = MaterialTheme.shapes.medium,
-    ) {
-        ListItem(
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            headlineContent = { Text("Environment variables") },
-            supportingContent = {
-                Text(
-                    buildString {
-                        append(if (changed == 0) "Defaults" else "$changed changed")
-                        append(" · New launches use changes")
-                        if (runtimeRunning) append(" · Restart Linux for the terminal")
-                    },
-                )
-            },
-            leadingContent = { Icon(Icons.Rounded.Code, contentDescription = null) },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Configure")
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = null)
-                }
-            },
-        )
+private fun graphicsProfileLabel(profile: DesktopGraphicsProfile): String =
+    when (profile) {
+        DesktopGraphicsProfile.STANDARD -> "Automatic"
+        DesktopGraphicsProfile.SOFTWARE -> "Software"
+        DesktopGraphicsProfile.ZINK -> "Zink"
+        DesktopGraphicsProfile.VIRGL -> "VirGL"
+        DesktopGraphicsProfile.VIRGL_ANGLE -> "VirGL + ANGLE"
+        DesktopGraphicsProfile.VENUS_EXPERIMENTAL -> "Venus (experimental)"
+        DesktopGraphicsProfile.MALI_SPHAL_EXPERIMENTAL -> "Mali SPHAL (experimental)"
+        DesktopGraphicsProfile.GFXSTREAM_EXPERIMENTAL -> "gfxstream (experimental)"
     }
-}
 
 private enum class FilesystemConfirmation {
     RESET,
@@ -929,52 +877,217 @@ internal enum class LinuxSystemSection(val title: String) {
     SYSTEM("System settings"),
 }
 
+private data class SystemActionSpec(
+    val icon: ImageVector,
+    val label: String,
+    val onClick: () -> Unit,
+)
+
 @Composable
-private fun DesktopControls(
-    environment: DesktopEnvironment,
-    phase: DesktopSessionPhase,
-    running: Boolean,
-    busy: Boolean,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-    onRestart: () -> Unit,
-) {
-    Row(
+private fun SystemActionBar(actions: List<SystemActionSpec>) {
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, UdroidLine),
     ) {
-        if (running) {
-            OutlinedButton(
-                modifier = Modifier.weight(1f),
-                onClick = onStop,
-                enabled = !busy,
-            ) {
-                Icon(Icons.Rounded.Stop, contentDescription = null)
-                Text("Stop", modifier = Modifier.padding(start = 6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().height(76.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            actions.forEachIndexed { index, action ->
+                if (index > 0) {
+                    VerticalDivider(
+                        modifier = Modifier.fillMaxHeight().padding(vertical = 14.dp),
+                        color = UdroidLine,
+                    )
+                }
+                Column(
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .clickable(onClick = action.onClick)
+                            .padding(vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        imageVector = action.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                        tint = UdroidForest,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(action.label, style = MaterialTheme.typography.labelLarge)
+                }
             }
-            Button(
-                modifier = Modifier.weight(1f),
-                onClick = onRestart,
-                enabled = !busy,
-            ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null)
-                Text("Restart", modifier = Modifier.padding(start = 6.dp))
-            }
-        } else {
-            Button(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onStart,
-                enabled = !busy,
-            ) {
-                Icon(Icons.Rounded.DesktopWindows, contentDescription = null)
-                Text(
-                    when (phase) {
-                        DesktopSessionPhase.STARTING -> "Starting desktop…"
-                        DesktopSessionPhase.STOPPING -> "Stopping desktop…"
-                        else -> "Start ${environment.name}"
+        }
+    }
+}
+
+@Composable
+private fun LeadIcon(icon: ImageVector) {
+    Surface(
+        modifier = Modifier.size(40.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SystemSessionsCard(
+    scanning: Boolean,
+    environment: DesktopEnvironment?,
+    desktopPhase: DesktopSessionPhase,
+    desktopRunning: Boolean,
+    desktopBusy: Boolean,
+    linuxRunning: Boolean,
+    linuxStopping: Boolean,
+    onConfigureDesktop: (() -> Unit)? = null,
+    onStartDesktop: () -> Unit,
+    onStopDesktop: () -> Unit,
+    onRestartDesktop: () -> Unit,
+    onStopLinux: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, UdroidLine),
+    ) {
+        Column {
+            SessionBlock(
+                icon = Icons.Rounded.DesktopWindows,
+                title = "Desktop session",
+                status =
+                    when {
+                        scanning -> "Looking for installed desktops…"
+                        environment == null -> "No desktop found"
+                        desktopRunning -> "${environment.name} is running"
+                        else -> environment.name
                     },
-                    modifier = Modifier.padding(start = 8.dp),
+                live = desktopRunning,
+                trailing =
+                    onConfigureDesktop?.let { configure ->
+                        {
+                            TextButton(onClick = configure) {
+                                Text("Configure")
+                            }
+                        }
+                    },
+                buttons =
+                    if (environment != null) {
+                        {
+                            if (desktopRunning) {
+                                OutlinedButton(
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onStopDesktop,
+                                    enabled = !desktopBusy,
+                                ) {
+                                    Icon(Icons.Rounded.Stop, contentDescription = null)
+                                    Text("Stop", modifier = Modifier.padding(start = 6.dp))
+                                }
+                                Button(
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onRestartDesktop,
+                                    enabled = !desktopBusy,
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null)
+                                    Text("Restart", modifier = Modifier.padding(start = 6.dp))
+                                }
+                            } else {
+                                Button(
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onStartDesktop,
+                                    enabled = !desktopBusy,
+                                ) {
+                                    Icon(Icons.Rounded.DesktopWindows, contentDescription = null)
+                                    Text(
+                                        when (desktopPhase) {
+                                            DesktopSessionPhase.STARTING -> "Starting desktop…"
+                                            DesktopSessionPhase.STOPPING -> "Stopping desktop…"
+                                            else -> "Start ${environment.name}"
+                                        },
+                                        modifier = Modifier.padding(start = 8.dp),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        null
+                    },
+            )
+            if (linuxRunning) {
+                HorizontalDivider(color = UdroidLine)
+                SessionBlock(
+                    icon = Icons.Rounded.Terminal,
+                    title = "Linux session",
+                    status = "Terminal and app sessions for this system are running",
+                    live = true,
+                    buttons = {
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            enabled = !linuxStopping,
+                            onClick = onStopLinux,
+                        ) {
+                            if (linuxStopping) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Stop, contentDescription = null)
+                            }
+                            Text(
+                                if (linuxStopping) "Stopping…" else "Stop sessions",
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                    },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionBlock(
+    icon: ImageVector,
+    title: String,
+    status: String,
+    live: Boolean,
+    trailing: (@Composable () -> Unit)? = null,
+    buttons: (@Composable RowScope.() -> Unit)? = null,
+) {
+    Column(modifier = Modifier.padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LeadIcon(icon)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    status,
+                    color = if (live) UdroidForest else UdroidMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            trailing?.let { it() }
+        }
+        if (buttons != null) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                buttons()
             }
         }
     }
@@ -1096,12 +1209,14 @@ private fun OperationalStatePanel(
     desktopOwnsSystem: Boolean,
 ) {
     Surface(
-        color = UdroidRaised,
-        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, UdroidLine),
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             StateDatum(
                 modifier = Modifier.weight(1f),
@@ -1167,42 +1282,6 @@ private fun StateDatum(
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SystemAction(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-) {
-    Surface(
-        modifier =
-            modifier.clickable(
-                enabled = enabled,
-                onClick = onClick,
-            ),
-        color = if (enabled) UdroidRaised else UdroidInset,
-        shape = MaterialTheme.shapes.medium,
-    ) {
-        Column(
-            modifier = Modifier.padding(vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (enabled) UdroidForest else UdroidFaint,
-            )
-            Text(
-                label,
-                modifier = Modifier.padding(top = 5.dp),
-                color = if (enabled) UdroidInk else UdroidFaint,
-                style = MaterialTheme.typography.labelLarge,
             )
         }
     }

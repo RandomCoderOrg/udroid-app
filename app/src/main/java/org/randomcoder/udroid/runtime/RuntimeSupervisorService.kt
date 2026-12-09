@@ -523,6 +523,37 @@ class RuntimeSupervisorService : Service() {
         return true
     }
 
+    fun stopRootfs(rootfsName: String) {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "Stopping a Linux system must run on the main thread"
+        }
+        val snapshot = app.runtimeState.current()
+        if (
+            snapshot.desktop.rootfsName == rootfsName &&
+            snapshot.desktop.phase in
+            setOf(
+                DesktopSessionPhase.STARTING,
+                DesktopSessionPhase.RUNNING,
+                DesktopSessionPhase.STOPPING,
+            )
+        ) {
+            stopDesktop()
+        }
+        stopApplicationsForRootfs(rootfsName)
+        val tabs = terminalTabs.all().filter { it.rootfsName == rootfsName }
+        if (tabs.isEmpty()) return
+        if (tabs.size == terminalTabs.size()) {
+            stopRuntime(userRequested = true)
+            return
+        }
+        tabs.forEach { tab ->
+            if (terminalTabs.beginClose(tab.id) != null) {
+                publishTerminalCloseState("Closing ${tab.title}")
+                terminateTerminalTab(tab)
+            }
+        }
+    }
+
     fun currentDesktopSession(): DesktopSessionSnapshot = app.runtimeState.current().desktop
 
     fun currentAudioSession(): AudioSessionSnapshot = audioController.current()
@@ -2164,6 +2195,16 @@ class RuntimeSupervisorService : Service() {
             ).start().waitFor()
             check(status == 0 || status == 1) { "pkill exited with status $status" }
         }.onFailure { Log.w("uDroidRuntime", "Could not signal Linux session $sessionId", it) }
+    }
+
+    private fun stopApplicationsForRootfs(rootfsName: String) {
+        synchronized(applicationProcesses) {
+            applicationProcesses.keys
+                .filter { it.first == rootfsName }
+                .forEach { key ->
+                    applicationProcesses.remove(key)?.let(::stopApplication)
+                }
+        }
     }
 
     private fun stopApplicationProcesses() {

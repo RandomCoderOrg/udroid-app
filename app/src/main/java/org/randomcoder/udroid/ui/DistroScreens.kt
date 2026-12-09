@@ -25,12 +25,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.BottomSheetDefaults
@@ -64,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -100,53 +105,30 @@ fun DistroCataloguePage(
     onPreviewInstall: (DistroVariant) -> Unit,
     onOpenInstalledSystem: (String) -> Unit,
     onOpenInstallation: (String) -> Unit,
+    onOpenRootfsTerminal: (String) -> Unit,
+    onOpenRootfsApps: (String) -> Unit,
+    onOpenRootfsDisplay: (String) -> Unit,
 ) {
     when (state) {
-        DistroCatalogState.Loading -> {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator()
-                    Spacer(Modifier.height(12.dp))
-                    Text("Loading Linux systems")
-                    Text(
-                        "From uDroid and proot-distro",
-                        color = UdroidMuted,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+        DistroCatalogState.Loading ->
+            StatusPane {
+                SystemStateCard(
+                    loading = true,
+                    title = "Loading Linux systems",
+                    detail = "Reading uDroid and proot-distro sources",
+                )
             }
-        }
 
-        is DistroCatalogState.Failed -> {
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .padding(20.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    color = UdroidSurface,
-                    border = BorderStroke(1.dp, UdroidLine),
-                    shape = MaterialTheme.shapes.large,
-                ) {
-                    Column(modifier = Modifier.padding(18.dp)) {
-                        Text(
-                            "Couldn’t load Linux systems",
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(state.message, color = UdroidMuted)
-                        Spacer(Modifier.height(16.dp))
-                        Button(
-                            onClick = onRetry,
-                        ) {
-                            Text("Try again")
-                        }
-                    }
-                }
+        is DistroCatalogState.Failed ->
+            StatusPane {
+                SystemStateCard(
+                    icon = Icons.Rounded.ErrorOutline,
+                    title = "Couldn’t load Linux systems",
+                    detail = state.message,
+                    actionLabel = "Try again",
+                    onAction = onRetry,
+                )
             }
-        }
 
         is DistroCatalogState.Ready -> {
             val catalogue = state.catalog
@@ -160,7 +142,7 @@ fun DistroCataloguePage(
                 }
             val activeInstallation =
                 installProgress?.takeUnless { it.installationName in installedNames }
-            val orderedVariants =
+            val availableVariants =
                 remember(catalogue.variants, installedNames, activeInstallation) {
                     catalogue.variants
                         .filterNot {
@@ -172,145 +154,71 @@ fun DistroCataloguePage(
                         )
                 }
             var searchQuery by remember(catalogue.architecture) { mutableStateOf("") }
-            val visibleVariants by
-                remember(orderedVariants, searchQuery) {
-                    derivedStateOf {
-                        val terms =
-                            searchQuery
-                                .trim()
-                                .lowercase()
-                                .split(Regex("\\s+"))
-                                .filter(String::isNotBlank)
-                        if (terms.isEmpty()) {
-                            orderedVariants
-                        } else {
-                            orderedVariants.filter { distro ->
-                                terms.all(distro.searchableText::contains)
-                            }
-                        }
-                    }
-                }
             val terms = searchTerms(searchQuery)
-            val visibleInstalled =
-                installedRootfses.filter { rootfs ->
-                    val distro = variantsByName[rootfs.name]
-                    val searchable =
-                        listOf(
-                            rootfs.name,
-                            distro?.searchableText.orEmpty(),
-                        ).joinToString(" ").lowercase(Locale.US)
-                    terms.all(searchable::contains)
-                }
+            fun matches(vararg fields: String?): Boolean {
+                if (terms.isEmpty()) return true
+                val searchable = fields.filterNotNull().joinToString(" ").lowercase(Locale.US)
+                return terms.all(searchable::contains)
+            }
+            val visibleInstalled = installedRootfses.filter { rootfs ->
+                matches(rootfs.name, variantsByName[rootfs.name]?.searchableText)
+            }
+            val visibleVariants = availableVariants.filter { distro ->
+                matches(distro.searchableText)
+            }
             val installationVisible =
                 activeInstallation?.takeIf { progress ->
-                    val searchable =
-                        listOf(
-                            progress.displayName,
-                            progress.installationName,
-                            progress.sourceIdentity,
-                        ).joinToString(" ").lowercase(Locale.US)
-                    terms.all(searchable::contains)
+                    matches(progress.displayName, progress.installationName, progress.sourceIdentity)
                 }
             val visibleCount =
                 visibleInstalled.size +
                     visibleVariants.size +
                     if (installationVisible == null) 0 else 1
-            val totalCount = catalogue.variants.size
 
             LazyColumn(
                 modifier =
                     Modifier
                         .fillMaxSize()
                         .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                item {
+                item(key = "header") {
                     UdroidPageHeader(
                         title = "Linux systems",
                         subtitle =
                             if (installedRootfses.isEmpty()) {
-                                "$totalCount compatible systems"
+                                "${availableVariants.size} compatible systems"
                             } else {
-                                "${installedRootfses.size} installed · " +
-                                    "$totalCount compatible"
+                                "${installedRootfses.size} installed · ${availableVariants.size} available"
                             },
-                        modifier = Modifier.padding(top = 18.dp, bottom = 7.dp),
+                        modifier = Modifier.padding(top = 18.dp, bottom = 2.dp),
                     )
                 }
 
-                item(key = "distro-search") {
-                    OutlinedTextField(
+                item(key = "search") {
+                    UdroidSearchField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Search Linux systems") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                            )
-                        },
-                        trailingIcon =
-                            if (searchQuery.isBlank()) {
-                                null
-                            } else {
-                                {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Clear search",
-                                        )
-                                    }
-                                }
-                            },
-                        singleLine = true,
-                        shape = MaterialTheme.shapes.medium,
-                    )
-                }
-
-                item(key = "catalogue-count") {
-                    UdroidSectionLabel(
-                        text =
-                            when {
-                                searchQuery.isBlank() -> "All systems"
-                                visibleCount == 1 -> "1 matching system"
-                                else -> "$visibleCount matching systems"
-                            },
-                        modifier = Modifier.padding(top = 4.dp, bottom = 1.dp),
+                        placeholder = "Search Linux systems",
                     )
                 }
 
                 if (visibleCount == 0) {
-                    item(key = "empty-search") {
-                        Surface(
-                            color = UdroidRaised,
-                            shape = MaterialTheme.shapes.medium,
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Text(
-                                    "No systems found",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    "Search by distribution, release, desktop, or architecture",
-                                    color = UdroidMuted,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                        }
+                    item(key = "empty") {
+                        SystemStateCard(
+                            icon = Icons.Rounded.Search,
+                            title = "No systems found",
+                            detail = "Search by distribution, release, desktop, or architecture",
+                        )
                     }
                 }
 
                 installationVisible?.let { progress ->
-                    item(key = "active-installation") {
-                        UdroidSectionLabel(
-                            text = "Installing",
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
+                    item(key = "installing-header") {
+                        SectionHeader("Installing")
                     }
                     item(key = "install:${progress.operationId}") {
-                        InstallationCatalogueCard(
+                        InstallationCard(
                             progress = progress,
                             onSelect = { onOpenInstallation(progress.installationName) },
                         )
@@ -318,49 +226,84 @@ fun DistroCataloguePage(
                 }
 
                 if (visibleInstalled.isNotEmpty()) {
-                    item(key = "installed-systems") {
-                        UdroidSectionLabel(
-                            text = "Installed",
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
+                    item(key = "installed-header") {
+                        SectionHeader("Installed", visibleInstalled.size)
                     }
                     items(
                         items = visibleInstalled,
                         key = { "installed:${it.name}" },
                         contentType = { "installed-distro-card" },
                     ) { rootfs ->
-                        variantsByName[rootfs.name]?.let { distro ->
-                            DistroCard(
-                                distro = distro,
-                                installed = true,
-                                active = rootfs.name == activeRootfsName,
-                                onSelect = { onOpenInstalledSystem(rootfs.name) },
-                            )
-                        } ?: InstalledRootfsCard(
-                            rootfs = rootfs,
-                            active = rootfs.name == activeRootfsName,
-                            onSelect = { onOpenInstalledSystem(rootfs.name) },
+                        val distro = variantsByName[rootfs.name]
+                        val active = rootfs.name == activeRootfsName
+                        SystemCard(
+                            mark = {
+                                DistroMark(
+                                    distribution = distro?.distribution ?: LinuxDistribution.UNKNOWN,
+                                    size = 44,
+                                )
+                            },
+                            title = distro?.releaseName ?: rootfs.name,
+                            metadata =
+                                distro?.let {
+                                    listOf(it.experienceName, it.architecture, it.sourceName)
+                                        .joinToString(" · ")
+                                } ?: "Installed Linux system",
+                            badge = {
+                                SystemStatusBadge(
+                                    label = if (active) "Active" else "Installed",
+                                    tone = if (active) SystemBadgeTone.ACTIVE else SystemBadgeTone.INSTALLED,
+                                )
+                            },
+                            accent = active,
+                            trailingLabel = "Open",
+                            onClick = { onOpenInstalledSystem(rootfs.name) },
+                            actions =
+                                listOf(
+                                    SystemQuickAction(Icons.Rounded.Terminal, "Terminal") {
+                                        onOpenRootfsTerminal(rootfs.name)
+                                    },
+                                    SystemQuickAction(Icons.Rounded.Apps, "Apps") {
+                                        onOpenRootfsApps(rootfs.name)
+                                    },
+                                    SystemQuickAction(Icons.Rounded.DesktopWindows, "Display") {
+                                        onOpenRootfsDisplay(rootfs.name)
+                                    },
+                                ),
+                        )
+                    }
+                } else if (installedRootfses.isEmpty() && searchQuery.isBlank() && activeInstallation == null) {
+                    item(key = "no-installed") {
+                        SystemStateCard(
+                            icon = Icons.Rounded.Storage,
+                            title = "Nothing installed yet",
+                            detail = "Install a system below to open a terminal, apps, and a desktop.",
                         )
                     }
                 }
 
                 if (visibleVariants.isNotEmpty()) {
-                    item(key = "archive-sources") {
-                        UdroidSectionLabel(
-                            text = "Available from uDroid and proot-distro",
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
+                    item(key = "available-header") {
+                        SectionHeader("Available", visibleVariants.size)
                     }
                     items(
                         items = visibleVariants,
                         key = { it.id },
                         contentType = { "distro-card" },
                     ) { distro ->
-                        DistroCard(
-                            distro = distro,
-                            installed = false,
-                            active = false,
-                            onSelect = { onPreviewInstall(distro) },
+                        SystemCard(
+                            mark = { DistroMark(distribution = distro.distribution, size = 44) },
+                            title = distro.releaseName,
+                            metadata =
+                                listOf(distro.experienceName, distro.architecture, distro.sourceName)
+                                    .joinToString(" · "),
+                            badge =
+                                if (distro.recommended) {
+                                    { SystemStatusBadge("Recommended", SystemBadgeTone.RECOMMENDED) }
+                                } else {
+                                    null
+                                },
+                            onClick = { onPreviewInstall(distro) },
                         )
                     }
                 }
@@ -371,236 +314,331 @@ fun DistroCataloguePage(
     }
 }
 
+private enum class SystemBadgeTone {
+    ACTIVE,
+    INSTALLED,
+    RECOMMENDED,
+}
+
+private data class SystemQuickAction(
+    val icon: ImageVector,
+    val label: String,
+    val onClick: () -> Unit,
+)
+
 @Composable
-private fun DistroCard(
-    distro: DistroVariant,
-    installed: Boolean,
-    active: Boolean,
-    onSelect: () -> Unit,
+private fun SystemStatusBadge(
+    label: String,
+    tone: SystemBadgeTone,
 ) {
-    OutlinedCard(
-        onClick = onSelect,
-        modifier = Modifier.fillMaxWidth(),
-        colors =
-            CardDefaults.outlinedCardColors(
-                containerColor =
-                    if (active) MaterialTheme.colorScheme.secondaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerLow,
-            ),
-        border =
-            when {
-                active -> BorderStroke(1.dp, UdroidForest.copy(alpha = 0.45f))
-                distro.recommended && !installed -> BorderStroke(1.dp, UdroidUbuntu.copy(alpha = 0.55f))
-                else -> CardDefaults.outlinedCardBorder()
-            },
+    val (foreground, background) =
+        when (tone) {
+            SystemBadgeTone.ACTIVE -> UdroidForest to UdroidSoftGreen
+            SystemBadgeTone.INSTALLED ->
+                MaterialTheme.colorScheme.onSurfaceVariant to
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+            SystemBadgeTone.RECOMMENDED -> UdroidUbuntu to UdroidWarm
+        }
+    UdroidStatusBadge(label = label, color = foreground, background = background)
+}
+
+@Composable
+private fun StatusPane(content: @Composable () -> Unit) {
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .padding(20.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        ListItem(
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            leadingContent = { DistroMark(distribution = distro.distribution, size = 42) },
-            headlineContent = {
-                Text(
-                    distro.releaseName,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleMedium,
-                )
-            },
-            supportingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val status =
-                        when {
-                            installed && active -> "Active"
-                            installed -> "Installed"
-                            distro.recommended -> "Recommended"
-                            else -> null
-                        }
-                    status?.let {
-                        Text(
-                            "$it · ",
-                            color = if (installed) UdroidForest else UdroidUbuntu,
-                            fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                    Text(
-                        "${distro.experienceName} · ${distro.architecture} · ${distro.sourceName}",
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-            },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (installed) {
-                        Text(
-                            "Open",
-                            color = UdroidForest,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        Spacer(Modifier.size(2.dp))
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription =
-                            if (installed) {
-                                "Open ${distro.releaseName}"
-                            } else {
-                                "Review ${distro.releaseName}"
-                            },
-                        tint = if (installed) UdroidForest else UdroidFaint,
-                    )
-                }
-            },
-        )
+        content()
     }
 }
 
 @Composable
-private fun InstallationCatalogueCard(
-    progress: InstallProgress,
-    onSelect: () -> Unit,
+private fun SectionHeader(
+    title: String,
+    count: Int? = null,
+    modifier: Modifier = Modifier,
 ) {
-    OutlinedCard(
-        onClick = onSelect,
-        modifier = Modifier.fillMaxWidth(),
-        colors =
-            CardDefaults.outlinedCardColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-            ),
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp, bottom = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(progress.displayName, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        progress.stage.normalTitle,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Text(
-                    if (progress.stage == InstallStage.READY) "Review" else "${progress.percentage}%",
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                Icon(Icons.Rounded.ChevronRight, contentDescription = "Open installation")
-            }
-            Spacer(Modifier.height(10.dp))
-            LinearProgressIndicator(
-                progress = { progress.overallProgress },
-                modifier = Modifier.fillMaxWidth(),
+        UdroidSectionLabel(text = title)
+        if (count != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                count.toString(),
+                color = UdroidMuted,
+                style = MaterialTheme.typography.labelMedium,
             )
         }
     }
 }
 
 @Composable
-private fun InstalledRootfsCard(
-    rootfs: InstalledRootfs,
-    active: Boolean,
-    onSelect: () -> Unit,
+private fun UdroidSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    clearDescription: String = "Clear search",
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.fillMaxWidth(),
+        placeholder = { Text(placeholder) },
+        leadingIcon = {
+            Icon(Icons.Rounded.Search, contentDescription = null)
+        },
+        trailingIcon =
+            if (value.isBlank()) {
+                null
+            } else {
+                {
+                    IconButton(onClick = { onValueChange("") }) {
+                        Icon(Icons.Rounded.Close, contentDescription = clearDescription)
+                    }
+                }
+            },
+        singleLine = true,
+        shape = MaterialTheme.shapes.medium,
+    )
+}
+
+@Composable
+private fun CatalogueBackRow(
+    label: String,
+    onBack: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .padding(top = 6.dp)
+                .clip(MaterialTheme.shapes.small)
+                .clickable(onClick = onBack)
+                .padding(vertical = 8.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+            contentDescription = null,
+            tint = UdroidForest,
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = UdroidForest, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+private fun SystemCard(
+    title: String,
+    metadata: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    mark: (@Composable () -> Unit)? = null,
+    badge: (@Composable () -> Unit)? = null,
+    trailingLabel: String? = null,
+    accent: Boolean = false,
+    progress: Float? = null,
+    actions: List<SystemQuickAction> = emptyList(),
 ) {
     OutlinedCard(
-        onClick = onSelect,
-        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
         colors =
             CardDefaults.outlinedCardColors(
-                containerColor =
-                    if (active) MaterialTheme.colorScheme.secondaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerLow,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             ),
+        border =
+            if (accent) {
+                BorderStroke(1.dp, UdroidForest.copy(alpha = 0.5f))
+            } else {
+                CardDefaults.outlinedCardBorder()
+            },
     ) {
         ListItem(
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            leadingContent = mark,
             headlineContent = {
-                Text(rootfs.name, style = MaterialTheme.typography.titleMedium)
-            },
-            supportingContent = {
-                Text(if (active) "Active · Installed" else "Installed")
-            },
-            trailingContent = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Open", color = UdroidForest, style = MaterialTheme.typography.labelLarge)
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Open ${rootfs.name}")
+                    Text(
+                        title,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    badge?.let {
+                        Spacer(Modifier.width(8.dp))
+                        it()
+                    }
                 }
             },
-        )
-    }
-}
-
-@Composable
-private fun OciRepositoryMark(repository: OciHubRepository) {
-    val distribution =
-        when (repository.name) {
-            "ubuntu" -> LinuxDistribution.UBUNTU
-            "debian" -> LinuxDistribution.DEBIAN
-            "alpine" -> LinuxDistribution.ALPINE
-            "archlinux" -> LinuxDistribution.ARCH
-            else -> null
-        }
-    if (distribution != null) {
-        DistroMark(distribution = distribution, size = 42)
-    } else {
-        Surface(
-            modifier = Modifier.size(42.dp),
-            color = UdroidWarm,
-            shape = MaterialTheme.shapes.medium,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
+            supportingContent = {
                 Text(
-                    repository.name.take(2).uppercase(Locale.US),
-                    color = UdroidForest,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun InlineCatalogueStatus(
-    loading: Boolean,
-    title: String,
-    detail: String,
-    actionLabel: String? = null,
-    onAction: () -> Unit = {},
-) {
-    Surface(
-        color = UdroidRaised,
-        shape = MaterialTheme.shapes.medium,
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (loading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp,
-                )
-                Spacer(Modifier.size(12.dp))
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    detail,
-                    color = UdroidMuted,
+                    metadata,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall,
                 )
+            },
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    trailingLabel?.let {
+                        Text(it, color = UdroidForest, style = MaterialTheme.typography.labelLarge)
+                        Spacer(Modifier.width(2.dp))
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = if (trailingLabel != null) UdroidForest else UdroidFaint,
+                    )
+                }
+            },
+        )
+        progress?.let { value ->
+            LinearProgressIndicator(
+                progress = { value },
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+            )
+        }
+        if (actions.isNotEmpty()) {
+            HorizontalDivider(color = UdroidLine)
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                actions.forEach { action ->
+                    TextButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = action.onClick,
+                    ) {
+                        Icon(
+                            imageVector = action.icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            action.label,
+                            modifier = Modifier.padding(start = 6.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemStateCard(
+    title: String,
+    detail: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    loading: Boolean = false,
+    actionLabel: String? = null,
+    onAction: () -> Unit = {},
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, UdroidLine),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (loading) {
+                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+            } else if (icon != null) {
+                Surface(
+                    modifier = Modifier.size(40.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    detail,
+                    color = UdroidMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
             actionLabel?.let {
-                Spacer(Modifier.size(8.dp))
-                Button(
-                    onClick = onAction,
-                ) {
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = onAction) {
                     Text(it)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun InstallationCard(
+    progress: InstallProgress,
+    onSelect: () -> Unit,
+) {
+    SystemCard(
+        mark = {
+            progress.distribution?.let { DistroMark(distribution = it, size = 44) }
+                ?: OciGlyph(size = 44)
+        },
+        title = progress.displayName,
+        metadata = "${progress.stage.normalTitle} · ${progress.percentage}%",
+        badge = {
+            SystemStatusBadge(
+                label = if (progress.stage == InstallStage.READY) "Ready" else "Installing",
+                tone = SystemBadgeTone.ACTIVE,
+            )
+        },
+        trailingLabel = "Review",
+        progress = progress.overallProgress,
+        onClick = onSelect,
+    )
+}
+
+@Composable
+private fun OciGlyph(size: Int) {
+    Surface(
+        modifier = Modifier.size(size.dp),
+        color = UdroidWarm,
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                "OCI",
+                color = UdroidForest,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelMedium,
+            )
         }
     }
 }
@@ -649,20 +687,10 @@ fun OciTagCataloguePage(
             Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "back") {
-            Text(
-                "‹  Linux systems",
-                modifier =
-                    Modifier
-                        .padding(top = 8.dp)
-                        .clip(MaterialTheme.shapes.small)
-                        .clickable(onClick = onBack)
-                        .padding(vertical = 8.dp, horizontal = 2.dp),
-                color = UdroidForest,
-                style = MaterialTheme.typography.labelLarge,
-            )
+            CatalogueBackRow(label = "Linux systems", onBack = onBack)
         }
         item(key = "header") {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -680,10 +708,10 @@ fun OciTagCataloguePage(
 
         when (state) {
             OciHubTagsState.Idle,
-            OciHubTagsState.Loading
+            OciHubTagsState.Loading,
             -> {
                 item(key = "loading") {
-                    InlineCatalogueStatus(
+                    SystemStateCard(
                         loading = true,
                         title = "Finding compatible versions",
                         detail = "Checking which versions work on this device",
@@ -693,11 +721,11 @@ fun OciTagCataloguePage(
 
             is OciHubTagsState.Failed -> {
                 item(key = "failed") {
-                    InlineCatalogueStatus(
-                        loading = false,
+                    SystemStateCard(
+                        icon = Icons.Rounded.ErrorOutline,
                         title = "Couldn’t load versions",
                         detail = state.message,
-                        actionLabel = "Retry",
+                        actionLabel = "Try again",
                         onAction = onRetry,
                     )
                 }
@@ -705,49 +733,20 @@ fun OciTagCataloguePage(
 
             is OciHubTagsState.Ready -> {
                 item(key = "tag-search") {
-                    OutlinedTextField(
+                    UdroidSearchField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Search versions") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                            )
-                        },
-                        trailingIcon =
-                            if (searchQuery.isBlank()) {
-                                null
-                            } else {
-                                {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Clear version search",
-                                        )
-                                    }
-                                }
-                            },
-                        singleLine = true,
-                        shape = MaterialTheme.shapes.medium,
+                        placeholder = "Search versions",
+                        clearDescription = "Clear version search",
                     )
                 }
                 item(key = "tag-count") {
-                    UdroidSectionLabel(
-                        text =
-                            if (visibleTags.size == 1) {
-                                "1 compatible version"
-                            } else {
-                                "${visibleTags.size} compatible versions"
-                            },
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
+                    SectionHeader("Compatible versions", visibleTags.size)
                 }
                 if (visibleTags.isEmpty()) {
                     item(key = "empty-tags") {
-                        InlineCatalogueStatus(
-                            loading = false,
+                        SystemStateCard(
+                            icon = Icons.Rounded.Search,
                             title = "No matching version",
                             detail = "Search by release number or name",
                         )
@@ -782,54 +781,47 @@ private fun OciTagCard(
     installed: Boolean,
     onSelect: () -> Unit,
 ) {
-    OutlinedCard(
+    SystemCard(
+        title = tag.tag,
+        metadata = "${formatCompactBytes(tag.compressedBytes)} · ${tag.platform.displayLabel()}",
+        badge =
+            if (installed) {
+                { SystemStatusBadge("Installed", SystemBadgeTone.INSTALLED) }
+            } else {
+                null
+            },
+        trailingLabel = if (installed) "Open" else null,
         onClick = onSelect,
-        modifier = Modifier.fillMaxWidth(),
-        colors =
-            CardDefaults.outlinedCardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            ),
-    ) {
-        ListItem(
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            headlineContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(tag.tag, style = MaterialTheme.typography.titleMedium)
-                    if (installed) {
-                        Spacer(Modifier.size(8.dp))
-                        UdroidStatusBadge(
-                            label = "Installed",
-                            color = UdroidForest,
-                            background = UdroidSoftGreen,
-                        )
-                    }
-                }
-            },
-            supportingContent = {
+    )
+}
+
+@Composable
+private fun OciRepositoryMark(repository: OciHubRepository) {
+    val distribution =
+        when (repository.name) {
+            "ubuntu" -> LinuxDistribution.UBUNTU
+            "debian" -> LinuxDistribution.DEBIAN
+            "alpine" -> LinuxDistribution.ALPINE
+            "archlinux" -> LinuxDistribution.ARCH
+            else -> null
+        }
+    if (distribution != null) {
+        DistroMark(distribution = distribution, size = 44)
+    } else {
+        Surface(
+            modifier = Modifier.size(44.dp),
+            color = UdroidWarm,
+            shape = MaterialTheme.shapes.medium,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
                 Text(
-                    "${formatCompactBytes(tag.compressedBytes)} compressed · " +
-                        tag.platform.displayLabel(),
-                    style = MaterialTheme.typography.labelSmall,
+                    repository.name.take(2).uppercase(Locale.US),
+                    color = UdroidForest,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelMedium,
                 )
-            },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (installed) {
-                        Text(
-                            "Open",
-                            color = UdroidForest,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        Spacer(Modifier.size(2.dp))
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = if (installed) "Open ${tag.tag}" else "Review ${tag.tag}",
-                        tint = if (installed) UdroidForest else UdroidFaint,
-                    )
-                }
-            },
-        )
+            }
+        }
     }
 }
 

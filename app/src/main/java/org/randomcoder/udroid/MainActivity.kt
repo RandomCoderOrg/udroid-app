@@ -98,9 +98,8 @@ class MainActivity : ComponentActivity() {
     private var capabilities by mutableStateOf<List<CapabilityResult>>(emptyList())
     private var journalLines by mutableStateOf<List<String>>(emptyList())
     private var workspaceHistory = emptyList<UdroidDestination>()
-    private var catalogueEntry = UdroidDestination.HOME
     private var displayRootfsName by mutableStateOf<String?>(null)
-    private var selectedDestination by mutableStateOf(UdroidDestination.HOME)
+    private var selectedDestination by mutableStateOf(UdroidDestination.DISTROS)
     private var catalogueState by mutableStateOf<DistroCatalogState>(DistroCatalogState.Loading)
     private var ociCatalogueState by
         mutableStateOf<OciHubCatalogueState>(OciHubCatalogueState.Loading)
@@ -215,7 +214,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applySystemBars(UdroidDestination.HOME)
+        applySystemBars(UdroidDestination.DISTROS)
         setContent {
             UdroidTheme {
                 UdroidApp(
@@ -252,10 +251,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onDestinationSelected = ::selectDestination,
                     onPrimaryDestinationSelected = ::selectPrimaryDestination,
-                    onLeaveCatalogue = { selectDestination(catalogueEntry) },
                     onStart = ::openCurrentTerminal,
                     onLeaveWorkspace = {
-                        selectDestination(workspaceHistory.lastOrNull() ?: UdroidDestination.HOME, goingBack = true)
+                        selectDestination(workspaceHistory.lastOrNull() ?: UdroidDestination.DISTROS, goingBack = true)
                     },
                     displayRootfsName = displayRootfsName ?: installedRootfsName,
                     onStartDisplayLinux = { rootfs -> withRootfsTerminal(rootfs) {} },
@@ -275,6 +273,8 @@ class MainActivity : ComponentActivity() {
                     onOpenInstallation = { openInstallationDetails(it) },
                     onOpenRootfsTerminal = { openRootfsTerminal(it) },
                     onOpenRootfsApps = { openRootfsApps(it) },
+                    onOpenRootfsDisplay = { openRootfsDisplay(it) },
+                    onStopRootfs = { stopRootfsSessions(it) },
                     onResetRootfs = { rootfsName, fallback ->
                         resetRootfs(rootfsName, fallback)
                     },
@@ -307,7 +307,7 @@ class MainActivity : ComponentActivity() {
                             showInstallTerminal = false
                             if (completed) {
                                 closeOciRepository()
-                                selectDestination(UdroidDestination.HOME)
+                                selectDestination(UdroidDestination.DISTROS)
                             } else {
                                 selectDestination(UdroidDestination.DISTROS)
                             }
@@ -396,7 +396,6 @@ class MainActivity : ComponentActivity() {
                 requestedDestination = destination,
                 hasInstalledLinux = installedRootfsName != null,
                 hasInstallation = installProgress != null,
-                compactNavigation = false,
             ).destination
         if (resolvedDestination == UdroidDestination.DESKTOP && selectedDestination != resolvedDestination) {
             displayRootfsName = when (selectedDestination) {
@@ -416,11 +415,6 @@ class MainActivity : ComponentActivity() {
 
     private fun selectPrimaryDestination(destination: UdroidDestination) {
         if (destination == UdroidDestination.DISTROS) {
-            when (selectedDestination) {
-                UdroidDestination.HOME, UdroidDestination.APPS, UdroidDestination.DEVICE,
-                UdroidDestination.ABOUT -> catalogueEntry = selectedDestination
-                else -> Unit
-            }
             closeOciRepository()
         }
         if (destination == UdroidDestination.TERMINAL) openCurrentTerminal() else selectDestination(destination)
@@ -507,7 +501,6 @@ class MainActivity : ComponentActivity() {
                 requestedDestination = selectedDestination,
                 hasInstalledLinux = installedRootfsName != null,
                 hasInstallation = installProgress != null,
-                compactNavigation = false,
             ).destination
         if (resolvedDestination != selectedDestination) {
             selectedDestination = resolvedDestination
@@ -1402,6 +1395,16 @@ class MainActivity : ComponentActivity() {
     private fun openRootfsApps(rootfsName: String) {
         setActiveRootfs(rootfsName)
         selectDestination(UdroidDestination.APPS)
+    }
+
+    private fun openRootfsDisplay(rootfsName: String) {
+        selectedSystemRootfsName = rootfsName
+        selectDestination(UdroidDestination.DESKTOP)
+        displayRootfsName = rootfsName
+    }
+
+    private fun stopRootfsSessions(rootfsName: String) {
+        runtimeService?.stopRootfs(rootfsName)
     }
 
     private fun openCurrentTerminal() {

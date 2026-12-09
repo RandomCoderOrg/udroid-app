@@ -10,7 +10,7 @@ class WorkspaceJourneyTest {
     fun `Back retraces the last workspace switch then returns to the entry screen`() {
         val terminal = UdroidDestination.TERMINAL
         val display = UdroidDestination.DESKTOP
-        for (entry in listOf(UdroidDestination.HOME, UdroidDestination.APPS, UdroidDestination.SYSTEM)) {
+        for (entry in listOf(UdroidDestination.DISTROS, UdroidDestination.APPS, UdroidDestination.SYSTEM)) {
             for ((first, second) in listOf(terminal to display, display to terminal)) {
                 val entered = workspaceHistoryAfter(entry, first, emptyList())
                 assertEquals(listOf(entry), entered)
@@ -28,21 +28,20 @@ class WorkspaceJourneyTest {
     }
 
     @Test
-    fun `fresh install opens Home and keeps setup destinations available`() {
+    fun `fresh install opens Linux systems and keeps setup destinations available`() {
         val journey =
             workspaceJourney(
-                requestedDestination = UdroidDestination.HOME,
+                requestedDestination = UdroidDestination.DISTROS,
                 hasInstalledLinux = false,
                 hasInstallation = false,
-                compactNavigation = true,
             )
 
         assertEquals(WorkspaceStage.NEEDS_LINUX, journey.stage)
-        assertEquals(UdroidDestination.HOME, journey.destination)
+        assertEquals(UdroidDestination.DISTROS, journey.destination)
         assertEquals(
             listOf(
-                UdroidDestination.HOME,
                 UdroidDestination.DISTROS,
+                UdroidDestination.DEVICE,
                 UdroidDestination.ABOUT,
             ),
             journey.destinations,
@@ -52,21 +51,28 @@ class WorkspaceJourneyTest {
     }
 
     @Test
-    fun `installed Linux restores the complete workspace`() {
+    fun `installed Linux exposes the primary workspace tabs`() {
         val journey =
             workspaceJourney(
-                requestedDestination = UdroidDestination.HOME,
+                requestedDestination = UdroidDestination.DISTROS,
                 hasInstalledLinux = true,
                 hasInstallation = false,
-                compactNavigation = true,
             )
 
         assertEquals(WorkspaceStage.READY, journey.stage)
-        assertEquals(UdroidDestination.HOME, journey.destination)
-        assertTrue(journey.destinations.contains(UdroidDestination.TERMINAL))
-        assertTrue(journey.destinations.contains(UdroidDestination.APPS))
-        assertFalse(journey.destinations.contains(UdroidDestination.SYSTEM))
+        assertEquals(UdroidDestination.DISTROS, journey.destination)
+        assertEquals(
+            listOf(
+                UdroidDestination.DISTROS,
+                UdroidDestination.APPS,
+                UdroidDestination.DEVICE,
+                UdroidDestination.ABOUT,
+            ),
+            journey.destinations,
+        )
+        assertFalse(journey.destinations.contains(UdroidDestination.TERMINAL))
         assertFalse(journey.destinations.contains(UdroidDestination.DESKTOP))
+        assertFalse(journey.destinations.contains(UdroidDestination.SYSTEM))
         assertFalse(journey.destinations.contains(UdroidDestination.ENVIRONMENT))
     }
 
@@ -77,7 +83,6 @@ class WorkspaceJourneyTest {
                 requestedDestination = UdroidDestination.SYSTEM,
                 hasInstalledLinux = true,
                 hasInstallation = false,
-                compactNavigation = false,
             )
 
         assertEquals(UdroidDestination.SYSTEM, journey.destination)
@@ -91,7 +96,6 @@ class WorkspaceJourneyTest {
                 requestedDestination = UdroidDestination.APPS,
                 hasInstalledLinux = false,
                 hasInstallation = false,
-                compactNavigation = false,
             )
 
         assertEquals(UdroidDestination.DISTROS, journey.destination)
@@ -104,7 +108,6 @@ class WorkspaceJourneyTest {
                 requestedDestination = UdroidDestination.ABOUT,
                 hasInstalledLinux = false,
                 hasInstallation = false,
-                compactNavigation = true,
             )
 
         assertEquals(UdroidDestination.ABOUT, journey.destination)
@@ -112,17 +115,16 @@ class WorkspaceJourneyTest {
     }
 
     @Test
-    fun `paused or active setup keeps Home available`() {
+    fun `paused or active setup keeps Linux systems available`() {
         val journey =
             workspaceJourney(
-                requestedDestination = UdroidDestination.HOME,
+                requestedDestination = UdroidDestination.DISTROS,
                 hasInstalledLinux = false,
                 hasInstallation = true,
-                compactNavigation = true,
             )
 
         assertEquals(WorkspaceStage.SETTING_UP, journey.stage)
-        assertEquals(UdroidDestination.HOME, journey.destination)
+        assertEquals(UdroidDestination.DISTROS, journey.destination)
     }
 
     @Test
@@ -132,7 +134,6 @@ class WorkspaceJourneyTest {
                 requestedDestination = UdroidDestination.SYSTEM,
                 hasInstalledLinux = true,
                 hasInstallation = true,
-                compactNavigation = true,
             )
 
         assertEquals(UdroidDestination.SYSTEM, journey.destination)
@@ -147,7 +148,6 @@ class WorkspaceJourneyTest {
                 requestedDestination = UdroidDestination.SYSTEM,
                 hasInstalledLinux = false,
                 hasInstallation = true,
-                compactNavigation = true,
             )
 
         assertEquals(UdroidDestination.SYSTEM, journey.destination)
@@ -161,7 +161,6 @@ class WorkspaceJourneyTest {
                 requestedDestination = UdroidDestination.SYSTEM,
                 hasInstalledLinux = false,
                 hasInstallation = false,
-                compactNavigation = true,
             )
 
         assertEquals(UdroidDestination.DISTROS, journey.destination)
@@ -210,7 +209,6 @@ class WorkspaceJourneyTest {
                 requestedDestination = UdroidDestination.MOUNTS,
                 hasInstalledLinux = false,
                 hasInstallation = false,
-                compactNavigation = true,
             )
 
         assertEquals(UdroidDestination.DISTROS, journey.destination)
@@ -223,7 +221,7 @@ class WorkspaceJourneyTest {
     fun `top level destinations use a compact fade`() {
         assertEquals(
             NavigationMotion.FADE,
-            navigationMotion(UdroidDestination.HOME, UdroidDestination.DISTROS),
+            navigationMotion(UdroidDestination.DISTROS, UdroidDestination.APPS),
         )
     }
 }
