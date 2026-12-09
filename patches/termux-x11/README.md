@@ -38,6 +38,7 @@ Xserver changes applied outside `lorie/`.
 | `0021` | Keeps padded AHardwareBuffer dimensions out of the logical X pixmap size and rejects undersized imports. | Yes |
 | `0022` | Disables Present GPU copies when CPU and GPU views of the same AHardwareBuffer are incoherent. | Yes |
 | `0023` | Transfers AHardwareBuffer ownership between EXA CPU access and fenced GPU Present copies. | Yes |
+| `0024` | Applies one GPU Present copy per redraw, then uses the fenced standalone path while the Android frame is pending. | Yes |
 
 ## Non-production patches
 

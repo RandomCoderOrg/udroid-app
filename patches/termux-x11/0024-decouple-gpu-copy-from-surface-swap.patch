@@ -1,0 +1,36 @@
+lorie: decouple GPU Present copies from surface swaps
+
+Binding several external AHardwareBuffers in one redraw stalls the viewer.
+Process at most one queued copy with each redraw. Once that draw has queued a
+surface swap, complete later copies through the existing fenced standalone
+path until the next Choreographer frame. This lets Present release source
+pixmaps without serializing every producer frame behind Android BufferQueue.
+
+Keep the existing GPU fence and completedSerial acknowledgement for each copy;
+do not drop or reorder Present requests.
+
+diff --git a/renderer.c b/renderer.c
+--- a/renderer.c
++++ b/renderer.c
+@@ -832,7 +832,8 @@ static uint64_t rendererApplyPendingGpuCopiesLocked(void) {
+     if (!state || state->gpuCopyQueue.readIndex == state->gpuCopyQueue.writeIndex)
+         return 0;
+
+-    while (state->gpuCopyQueue.readIndex != state->gpuCopyQueue.writeIndex) {
++    // Apply only one queued GPU Present copy per redraw.
++    if (state->gpuCopyQueue.readIndex != state->gpuCopyQueue.writeIndex) {
+         LorieGpuCopyEntry entry = state->gpuCopyQueue.entries[state->gpuCopyQueue.readIndex % LORIE_GPU_COPY_QUEUE_CAPACITY];
+         LorieBuffer *src = rendererFindBufferWithRetry(entry.srcBufferId);
+         LorieBuffer *dst = rendererFindBufferWithRetry(entry.dstBufferId);
+@@ -1190,10 +1192,9 @@ __noreturn static void* rendererThread(void) {
+         pthread_cond_signal(&stateChangeFinishCond);
+         pthread_mutex_unlock(&stateLock);
+ 
+-        // Prefer a full redraw over the standalone apply below so a pending GPU copy shares one
+-        // lock+fence with the root/cursor draw, instead of two GPU round trips per frame.
++        // Complete queued Present copies without forcing a Surface swap for each one.
+         bool gpuCopyPending = state && state->gpuCopyQueue.readIndex != state->gpuCopyQueue.writeIndex;
+         if (state && state->surfaceAvailable && !state->waitForNextFrame &&
+             (state->drawRequested || state->cursor.moved || state->cursor.updated || gpuCopyPending))
+             rendererRedrawLocked(&waitingForBuffers);
+         else if (gpuCopyPending)

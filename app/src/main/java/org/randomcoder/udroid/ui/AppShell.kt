@@ -49,7 +49,6 @@ import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Feedback
-import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
@@ -139,10 +138,10 @@ enum class UdroidDestination(
     val icon: ImageVector,
     val selectedIcon: ImageVector,
 ) {
-    HOME("Home", Icons.Rounded.Home, Icons.Rounded.Home),
     DISTROS("Linux", Icons.Rounded.Storage, Icons.Rounded.Storage),
     SYSTEM("System", Icons.Rounded.Storage, Icons.Rounded.Storage),
     ENVIRONMENT("Environment", Icons.Rounded.Code, Icons.Rounded.Code),
+    LAUNCH_OPTIONS("Launch", Icons.Rounded.Tune, Icons.Rounded.Tune),
     MOUNTS("Mounts", Icons.Rounded.Tune, Icons.Rounded.Tune),
     MOUNT_EDITOR("Mounts", Icons.Rounded.Tune, Icons.Rounded.Tune),
     TERMINAL("Terminal", Icons.Rounded.Terminal, Icons.Rounded.Terminal),
@@ -178,6 +177,7 @@ private val UdroidDestination.navigationDepth: Int
             -> 1
             UdroidDestination.MOUNTS,
             UdroidDestination.ENVIRONMENT,
+            UdroidDestination.LAUNCH_OPTIONS,
             -> 2
             UdroidDestination.MOUNT_EDITOR -> 3
             else -> 0
@@ -215,7 +215,6 @@ fun UdroidApp(
     runtimeService: RuntimeSupervisorService?,
     onTerminalAppearanceChanged: () -> Unit,
     onLeaveWorkspace: () -> Unit,
-    onLeaveCatalogue: () -> Unit,
     displayRootfsName: String?,
     onStartDisplayLinux: (String) -> Unit,
     onDestinationSelected: (UdroidDestination) -> Unit,
@@ -233,6 +232,8 @@ fun UdroidApp(
     onOpenInstallation: (String) -> Unit,
     onOpenRootfsTerminal: (String) -> Unit,
     onOpenRootfsApps: (String) -> Unit,
+    onOpenRootfsDisplay: (String) -> Unit,
+    onStopRootfs: (String) -> Unit,
     onResetRootfs: (String, DistroVariant?) -> Unit,
     onCreateRootfsVariation: (String, DistroVariant?, ProotMountProfile) -> Unit,
     onDeleteRootfs: (String) -> Unit,
@@ -277,7 +278,6 @@ fun UdroidApp(
             requestedDestination = destination,
             hasInstalledLinux = hasInstalledLinux,
             hasInstallation = installProgress != null,
-            compactNavigation = false,
         )
     val activeDestination = requestedJourney.destination
     val selectedRootfsInUse = (selectedSystemRootfsName ?: installedRootfsName)?.let { runtimeService?.rootfsInUse(it) }
@@ -288,6 +288,7 @@ fun UdroidApp(
             UdroidDestination.MOUNTS,
             UdroidDestination.MOUNT_EDITOR,
             UdroidDestination.ENVIRONMENT,
+            UdroidDestination.LAUNCH_OPTIONS,
             -> UdroidDestination.DISTROS
             else -> activeDestination
         }
@@ -296,8 +297,8 @@ fun UdroidApp(
     val displayState = rememberSaveableStateHolder()
     val keyboard = LocalSoftwareKeyboardController.current
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    BackHandler(enabled = activeDestination == UdroidDestination.DISTROS && selectedOciRepository == null) {
-        if (imeVisible) keyboard?.hide() else onLeaveCatalogue()
+    BackHandler(enabled = activeDestination == UdroidDestination.DISTROS && imeVisible) {
+        keyboard?.hide()
     }
     if (activeDestination == UdroidDestination.DESKTOP) {
         displayState.SaveableStateProvider("display") {
@@ -459,6 +460,8 @@ fun UdroidApp(
                         onOpenInstallation = onOpenInstallation,
                         onOpenRootfsTerminal = onOpenRootfsTerminal,
                         onOpenRootfsApps = onOpenRootfsApps,
+                        onOpenRootfsDisplay = onOpenRootfsDisplay,
+                        onStopRootfs = onStopRootfs,
                         onSelectMountProfile = { systemId ->
                             mountConfigurationSourceSystemId = systemId
                             selectedMountProfileSystemId = null
@@ -549,6 +552,8 @@ fun UdroidApp(
                         onOpenInstallation = onOpenInstallation,
                         onOpenRootfsTerminal = onOpenRootfsTerminal,
                         onOpenRootfsApps = onOpenRootfsApps,
+                        onOpenRootfsDisplay = onOpenRootfsDisplay,
+                        onStopRootfs = onStopRootfs,
                         onSelectMountProfile = { systemId ->
                             mountConfigurationSourceSystemId = systemId
                             selectedMountProfileSystemId = null
@@ -597,7 +602,6 @@ fun UdroidApp(
                                     requestedDestination = activeDestination,
                                     hasInstalledLinux = hasInstalledLinux,
                                     hasInstallation = installProgress != null,
-                                    compactNavigation = true,
                                 ).destinations,
                             onSelected = onPrimaryDestinationSelected,
                         )
@@ -655,6 +659,8 @@ private fun ManagementPane(
     onOpenInstallation: (String) -> Unit,
     onOpenRootfsTerminal: (String) -> Unit,
     onOpenRootfsApps: (String) -> Unit,
+    onOpenRootfsDisplay: (String) -> Unit,
+    onStopRootfs: (String) -> Unit,
     onSelectMountProfile: (String) -> Unit,
     onCreateMountProfile: () -> Unit,
     onEditMountProfile: (String) -> Unit,
@@ -690,6 +696,9 @@ private fun ManagementPane(
     val effectsMotion = UdroidMotion.defaultEffects<Float>()
     val fastEffectsMotion = UdroidMotion.fastEffects<Float>()
     val slowEffectsMotion = UdroidMotion.slowEffects<Float>()
+    var systemSection by remember(selectedSystemRootfsName ?: installedRootfsName) {
+        mutableStateOf(LinuxSystemSection.OVERVIEW)
+    }
 
     Column(modifier = modifier.fillMaxHeight()) {
         Box(
@@ -743,37 +752,6 @@ private fun ManagementPane(
                     label = "workspace-page",
                 ) { animatedDestination ->
                     when (animatedDestination) {
-                    UdroidDestination.HOME -> {
-                        val installedDistro =
-                            (catalogueState as? DistroCatalogState.Ready)
-                                ?.catalog
-                                ?.variants
-                                ?.firstOrNull { it.internalName == installedRootfsName }
-                        WorkspacePage(
-                            snapshot = snapshot,
-                            distro = installedDistro,
-                            rootfsName = installedRootfsName,
-                            installedCount = installedRootfses.size,
-                            capabilities = capabilities,
-                            onRefresh = onRefresh,
-                            onOpenTerminal = onStart,
-                            onOpenLinux = {
-                                onPrimaryDestinationSelected(UdroidDestination.DISTROS)
-                            },
-                            onOpenDevice = {
-                                onDestinationSelected(UdroidDestination.DEVICE)
-                            },
-                            onOpenApps = {
-                                onDestinationSelected(UdroidDestination.APPS)
-                            },
-                            onOpenDisplay = {
-                                onDestinationSelected(UdroidDestination.DESKTOP)
-                            },
-                            onOpenAbout = {
-                                onDestinationSelected(UdroidDestination.ABOUT)
-                            },
-                        )
-                    }
                     UdroidDestination.MOUNTS -> {
                         val sourceSystemId = mountConfigurationSourceSystemId
                         if (sourceSystemId == null) {
@@ -921,6 +899,19 @@ private fun ManagementPane(
                             )
                         }
                     }
+                    UdroidDestination.LAUNCH_OPTIONS -> {
+                        val rootfsName = selectedSystemRootfsName ?: installedRootfsName
+                        val selectedRootfs = installedRootfses.firstOrNull { it.name == rootfsName }
+                        if (selectedRootfs == null) {
+                            onDestinationSelected(UdroidDestination.DISTROS)
+                        } else {
+                            RootfsLaunchOptionsPage(
+                                systemId = selectedRootfs.name,
+                                editingEnabled = selectedRootfsInUse == false,
+                                onBack = { onDestinationSelected(UdroidDestination.SYSTEM) },
+                            )
+                        }
+                    }
                     UdroidDestination.DISTROS ->
                         selectedOciRepository?.let { repository ->
                             OciTagCataloguePage(
@@ -940,6 +931,9 @@ private fun ManagementPane(
                             onPreviewInstall = onPreviewInstall,
                             onOpenInstalledSystem = onOpenInstalledSystem,
                             onOpenInstallation = onOpenInstallation,
+                            onOpenRootfsTerminal = onOpenRootfsTerminal,
+                            onOpenRootfsApps = onOpenRootfsApps,
+                            onOpenRootfsDisplay = onOpenRootfsDisplay,
                         )
                     UdroidDestination.SYSTEM -> {
                         val rootfsName = selectedSystemRootfsName ?: installedRootfsName
@@ -979,6 +973,8 @@ private fun ManagementPane(
                                     }.getOrNull() ?: selectedRootfs.name
                                 }
                             LinuxSystemPage(
+                                section = systemSection,
+                                onSectionChanged = { systemSection = it },
                                 rootfs = selectedRootfs,
                                 rootfsInUse = selectedRootfsInUse,
                                 distro = selectedDistro,
@@ -1008,6 +1004,7 @@ private fun ManagementPane(
                                 occupiedBytes = rootfsOccupiedBytes,
                                 storageLoading = rootfsStorageLoading,
                                 onBack = {
+                                    systemSection = LinuxSystemSection.OVERVIEW
                                     onDestinationSelected(UdroidDestination.DISTROS)
                                 },
                                 onOpenTerminal = {
@@ -1028,7 +1025,7 @@ private fun ManagementPane(
                                 onMicrophoneChanged = onMicrophoneChanged,
                                 onRefreshCapabilities = onRefresh,
                                 onStartDesktop = onStartDesktop,
-                                onStopTerminal = onStop,
+                                onStopTerminal = { onStopRootfs(selectedRootfs.name) },
                                 onStopDesktop = onStopDesktop,
                                 onRestartDesktop = onRestartDesktop,
                                 onConfigureMounts = {
@@ -1036,6 +1033,9 @@ private fun ManagementPane(
                                 },
                                 onConfigureEnvironment = {
                                     onDestinationSelected(UdroidDestination.ENVIRONMENT)
+                                },
+                                onConfigureLaunch = {
+                                    onDestinationSelected(UdroidDestination.LAUNCH_OPTIONS)
                                 },
                                 onResetFilesystem = {
                                     onResetRootfs(selectedRootfs.name, selectedDistro)
@@ -1142,118 +1142,6 @@ private fun WorkspaceNavigationRail(
                 label = { Text(destination.label) },
             )
         }
-    }
-}
-
-@Composable
-private fun WorkspacePage(
-    snapshot: RuntimeSnapshot,
-    distro: DistroVariant?,
-    rootfsName: String?,
-    installedCount: Int,
-    capabilities: List<CapabilityResult>,
-    onRefresh: () -> Unit,
-    onOpenTerminal: () -> Unit,
-    onOpenLinux: () -> Unit,
-    onOpenDevice: () -> Unit,
-    onOpenApps: () -> Unit,
-    onOpenDisplay: () -> Unit,
-    onOpenAbout: () -> Unit,
-) {
-    val hasInstalledLinux = rootfsName != null
-    LazyColumn(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        item {
-            UdroidPageHeader(
-                title = "Your Linux workspace",
-                subtitle =
-                    if (hasInstalledLinux) {
-                        "Open Linux terminals, apps, and desktops"
-                    } else {
-                        "Install Linux to get started"
-                    },
-                modifier = Modifier.padding(top = 24.dp, bottom = 12.dp),
-                trailing = {
-                    IconButton(onClick = onRefresh) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh workspace",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-            )
-        }
-        item {
-            UdroidSectionLabel(
-                text = if (hasInstalledLinux) "Workspace" else "Get started",
-                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
-            )
-        }
-        if (rootfsName != null) {
-            item {
-                UdroidToolRow(
-                    icon = Icons.Rounded.Terminal,
-                    title = "Open terminal",
-                    subtitle = distro?.releaseName ?: installedSystemTitle(rootfsName),
-                    trailingText = if (snapshot.phase == RuntimePhase.RUNNING) "Live" else null,
-                    onClick = onOpenTerminal,
-                )
-            }
-            item {
-                UdroidToolRow(
-                    icon = Icons.Rounded.DesktopWindows,
-                    title = "Display",
-                    subtitle = "View graphical apps on display :0",
-                    onClick = onOpenDisplay,
-                )
-            }
-            item {
-                UdroidToolRow(
-                    icon = Icons.Rounded.Apps,
-                    title = "Linux apps",
-                    subtitle = "Find and launch installed applications",
-                    onClick = onOpenApps,
-                )
-            }
-        }
-        item {
-            UdroidToolRow(
-                icon = Icons.Rounded.Storage,
-                title = if (hasInstalledLinux) "Linux systems" else "Install Linux",
-                subtitle = if (hasInstalledLinux) "$installedCount installed" else "Choose a Linux distribution",
-                onClick = onOpenLinux,
-            )
-        }
-        item {
-            val passed = capabilities.count { it.status == CapabilityStatus.PASS }
-            UdroidToolRow(
-                icon = Icons.Rounded.Memory,
-                title = "Device compatibility",
-                subtitle = "Check which features work on this device",
-                trailingText =
-                    if (capabilities.isEmpty()) {
-                        null
-                    } else {
-                        "$passed/${capabilities.size}"
-                    },
-                onClick = onOpenDevice,
-            )
-        }
-        item {
-            UdroidToolRow(
-                icon = Icons.Rounded.Info,
-                title = "About uDroid",
-                subtitle = "Updates, support, and app details",
-                onClick = onOpenAbout,
-            )
-        }
-        item { Spacer(Modifier.height(16.dp)) }
     }
 }
 

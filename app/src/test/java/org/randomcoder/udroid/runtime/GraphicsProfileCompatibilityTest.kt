@@ -13,6 +13,8 @@ class GraphicsProfileCompatibilityTest {
                 openGlEsVersion = 0x00030000,
                 vulkanVersion = (1 shl 22) or (1 shl 12),
                 hardwareBuffer = true,
+                maliSphalLibrary = true,
+                sphalRuntimePackaged = true,
             )
         val compatibleGuest =
             GraphicsGuestSupport(
@@ -21,12 +23,14 @@ class GraphicsProfileCompatibilityTest {
                 vulkanIcd = true,
                 virgl = true,
                 venus = true,
+                glibcArm64 = true,
             )
 
         val supported = GraphicsProfileCompatibilityProbe.classify(compatibleDevice, compatibleGuest)
         assertTrue(supported.getValue(DesktopGraphicsProfile.VIRGL).available)
         assertTrue(supported.getValue(DesktopGraphicsProfile.VIRGL_ANGLE).available)
         assertTrue(supported.getValue(DesktopGraphicsProfile.VENUS_EXPERIMENTAL).available)
+        assertTrue(supported.getValue(DesktopGraphicsProfile.MALI_SPHAL_EXPERIMENTAL).available)
 
         val noAndroidVulkan =
             GraphicsProfileCompatibilityProbe.classify(
@@ -54,5 +58,11 @@ class GraphicsProfileCompatibilityTest {
         assertFalse(minimalGuest.getValue(DesktopGraphicsProfile.ZINK).available)
         assertFalse(minimalGuest.getValue(DesktopGraphicsProfile.VIRGL).available)
         assertFalse(minimalGuest.getValue(DesktopGraphicsProfile.VENUS_EXPERIMENTAL).available)
+        assertFalse(
+            GraphicsProfileCompatibilityProbe.classify(
+                compatibleDevice.copy(maliSphalLibrary = false),
+                compatibleGuest,
+            ).getValue(DesktopGraphicsProfile.MALI_SPHAL_EXPERIMENTAL).available,
+        )
     }
 }

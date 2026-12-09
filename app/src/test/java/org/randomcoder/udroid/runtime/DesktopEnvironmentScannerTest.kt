@@ -128,9 +128,8 @@ class DesktopEnvironmentScannerTest {
             )
         val profile =
             object : ProotLaunchProfile {
-                override fun addBindings(arguments: MutableList<String>) {
-                    arguments += listOf("-b", "/data/gfxstream:/opt/udroid/gfxstream")
-                }
+                override fun bindings() =
+                    listOf(ResolvedProotMount("/data/gfxstream", "/opt/udroid/gfxstream", "test"))
 
                 override fun wrapGuestCommand(command: List<String>): List<String> =
                     listOf("/opt/udroid/gfxstream/bin/udroid-gfxstream-run") + command

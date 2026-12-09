@@ -2,6 +2,7 @@ package org.randomcoder.udroid.virgl
 
 import java.io.File
 import org.randomcoder.udroid.runtime.ProotLaunchProfile
+import org.randomcoder.udroid.runtime.ResolvedProotMount
 
 internal data class VirglProotLaunchProfile(
     val socket: File,
@@ -18,14 +19,13 @@ internal data class VirglProotLaunchProfile(
         }
     }
 
-    override fun addBindings(arguments: MutableList<String>) {
-        arguments += "-b"
-        arguments += "${socket.absolutePath}:$GUEST_SOCKET"
-        venusGuestRuntime?.let {
-            arguments += "-b"
-            arguments += "${it.directory.absolutePath}:${VenusGuestRuntimeInstaller.GUEST_DIRECTORY}"
-        }
-    }
+    override fun bindings(): List<ResolvedProotMount> =
+        listOf(ResolvedProotMount(socket.absolutePath, GUEST_SOCKET, "virgl")) +
+            listOfNotNull(
+                venusGuestRuntime?.let {
+                    ResolvedProotMount(it.directory.absolutePath, VenusGuestRuntimeInstaller.GUEST_DIRECTORY, "venus")
+                },
+            )
 
     override fun wrapGuestCommand(command: List<String>): List<String> {
         require(command.isNotEmpty()) { "A guest command is required" }

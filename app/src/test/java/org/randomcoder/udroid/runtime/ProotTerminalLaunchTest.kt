@@ -326,10 +326,7 @@ class ProotTerminalLaunchTest {
     fun `profile bindings and wrapper apply to the complete login shell command`() {
         val profile =
             object : ProotLaunchProfile {
-                override fun addBindings(arguments: MutableList<String>) {
-                    arguments += "-b"
-                    arguments += "/data/virgl:/tmp/.virgl"
-                }
+                override fun bindings() = listOf(ResolvedProotMount("/data/virgl", "/tmp/.virgl", "test"))
 
                 override fun wrapGuestCommand(command: List<String>): List<String> =
                     listOf("/usr/bin/env", "GALLIUM_DRIVER=virpipe") + command

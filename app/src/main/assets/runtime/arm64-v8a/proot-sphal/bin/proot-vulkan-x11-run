@@ -1,0 +1,42 @@
+#!/bin/sh
+set -eu
+
+usage()
+{
+    cat >&2 <<'EOF'
+Usage: proot-vulkan-x11-run /vendor/or/odm/vulkan.HAL.so COMMAND [ARG...]
+
+Deprecated compatibility entry point for the old positional Vulkan-HAL
+contract. New commands should call proot-sphal-run with MALI_ICD_LIB set.
+DISPLAY and stock Termux:X11 must already be available inside the PRoot guest.
+EOF
+}
+
+[ "$#" -ge 2 ] || { usage; exit 2; }
+
+hal=$1
+shift
+case "$hal" in
+    /vendor/*|/odm/*) ;;
+    *) printf 'proot-vulkan-x11-run: HAL must be under /vendor or /odm\n' >&2; exit 2 ;;
+esac
+case "/$hal/" in
+    */../*) printf "proot-vulkan-x11-run: '..' path segments are not allowed\n" >&2; exit 2 ;;
+esac
+[ -n "${DISPLAY:-}" ] || {
+    printf 'proot-vulkan-x11-run: DISPLAY is not set\n' >&2
+    exit 2
+}
+[ -r "$hal" ] || {
+    printf 'proot-vulkan-x11-run: HAL is not readable: %s\n' "$hal" >&2
+    exit 2
+}
+
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+unset VK_DRIVER_FILES VK_ICD_FILENAMES VK_LAYER_PATH VK_INSTANCE_LAYERS
+export MALI_ICD_LIB="$hal"
+
+printf '%s\n' \
+    'proot-vulkan-x11-run: deprecated; use MALI_ICD_LIB=... proot-sphal-run SPHAL COMMAND' >&2
+
+exec "$script_dir/proot-sphal-run" "$hal" "$@"

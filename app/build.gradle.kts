@@ -170,6 +170,12 @@ val verifyGraphicsRuntimeAssets by
         inputs.dir(runtimeRoot.resolve("virgl-host"))
         inputs.dir(runtimeRoot.resolve("virgl-angle-vulkan"))
         inputs.dir(runtimeRoot.resolve("venus-mesa"))
+        val sphalRoot = file("src/main/assets/runtime/arm64-v8a/proot-sphal")
+        inputs.dir(sphalRoot)
+        val chrootNgBinary = file("src/dev/jniLibs/arm64-v8a/libchroot-ng.so")
+        val chrootNgNotices = file("src/dev/assets/runtime/arm64-v8a/chroot-ng")
+        inputs.file(chrootNgBinary)
+        inputs.dir(chrootNgNotices)
 
         doLast {
             fun ByteArray.containsSequence(needle: ByteArray): Boolean {
@@ -242,6 +248,58 @@ val verifyGraphicsRuntimeAssets by
                     check(bytes.containsSequence(embeddedRevision)) {
                         "gfxstream guest binary does not identify Mesa $expectedRevision"
                     }
+                }
+            }
+
+            val sphalManifest =
+                Properties().apply {
+                    sphalRoot.resolve("MANIFEST.properties").inputStream().use(::load)
+                }
+            val sphalEntries = sphalManifest.getProperty("entries")?.split(',').orEmpty()
+            check(sphalEntries.isNotEmpty() && sphalEntries.size == sphalEntries.distinct().size) {
+                "Invalid Mali SPHAL asset list"
+            }
+            check(sphalManifest.getProperty("runtime") == sphalManifest.getProperty("mali_termux_wsi_commit")) {
+                "Mali SPHAL source revision does not match its runtime"
+            }
+            sphalEntries.forEach { entry ->
+                check(entry.matches(Regex("[A-Za-z0-9._/-]+")) &&
+                    !entry.startsWith('/') && entry.split('/').none { it == ".." || it == "." || it.isEmpty() }) {
+                    "Unsafe Mali SPHAL asset entry: $entry"
+                }
+                val artifact = sphalRoot.resolve(entry)
+                check(artifact.isFile) { "Mali SPHAL is missing $entry" }
+                val digest = MessageDigest.getInstance("SHA-256")
+                artifact.inputStream().buffered().use { input ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        digest.update(buffer, 0, count)
+                    }
+                }
+                val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                check(actual == sphalManifest.getProperty("$entry.sha256")) {
+                    "Mali SPHAL digest mismatch for $entry"
+                }
+            }
+            listOf(
+                chrootNgBinary to "17b6739c2449981b3b253899401f8a15c048fabdc4910eac0109c73c1c7520cf",
+                chrootNgNotices.resolve("LICENSE") to "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+                chrootNgNotices.resolve("NOTICE") to "0ebcddb946ad31089fbe40281bb30463d3620c8b9cc78b1624e7f1f01eb894a1",
+            ).forEach { (artifact, expected) ->
+                check(artifact.isFile) { "fake-chroot-ng is missing ${artifact.name}" }
+                val digest = MessageDigest.getInstance("SHA-256")
+                artifact.inputStream().buffered().use { input ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        digest.update(buffer, 0, count)
+                    }
+                }
+                check(digest.digest().joinToString("") { "%02x".format(it) } == expected) {
+                    "fake-chroot-ng digest mismatch for ${artifact.name}"
                 }
             }
         }

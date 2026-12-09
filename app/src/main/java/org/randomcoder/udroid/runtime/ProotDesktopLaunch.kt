@@ -39,6 +39,12 @@ object ProotDesktopLaunchBuilder {
         val guestEnvironment = ProotEnvironmentResolver.resolve(environmentProfile)
         val managedEnvironment =
             ProotEnvironmentResolver.resolveManagedOverrides(environmentProfile)
+        val launchOptions = RootfsLaunchOptionsStore(context).load(rootfs.name)
+        val backend = launchOptions.backend
+        val chrootNgPath =
+            if (backend == RootfsExecutionBackend.CHROOT_NG) {
+                ChrootNgRuntimeInstaller.install(context).absolutePath
+            } else null
         val arguments =
             buildArguments(
                 prootPath = runtime.executable.absolutePath,
@@ -57,6 +63,9 @@ object ProotDesktopLaunchBuilder {
                 hasDbusRunSession =
                     File(rootfs, "usr/bin/dbus-run-session").isFile ||
                         File(rootfs, "bin/dbus-run-session").isFile,
+                backend = backend,
+                chrootNgPath = chrootNgPath,
+                launchOptions = launchOptions,
             )
         val temporaryDirectory =
             File(context.cacheDir, "proot").apply {
@@ -66,10 +75,8 @@ object ProotDesktopLaunchBuilder {
             }
         return ProotApplicationLaunch(
             command =
-                AndroidExecutableCommand.create(
-                    runtime.executable,
-                    *arguments.drop(1).toTypedArray(),
-                ),
+                if (backend == RootfsExecutionBackend.CHROOT_NG) arguments else
+                    AndroidExecutableCommand.create(runtime.executable, *arguments.drop(1).toTypedArray()),
             workingDirectory = context.filesDir,
             environment =
                 ProotTerminalLaunchBuilder
@@ -103,39 +110,30 @@ object ProotDesktopLaunchBuilder {
             ProotMountResolver.defaults(x11SocketDirectory, audioAuthDirectory),
         guestEnvironment: List<String> = ProotEnvironmentResolver.resolve(),
         managedEnvironment: List<String> = emptyList(),
+        backend: RootfsExecutionBackend = RootfsExecutionBackend.PROOT,
+        chrootNgPath: String? = null,
+        launchOptions: RootfsLaunchOptions = RootfsLaunchOptions(),
     ): List<String> =
         buildList {
-            add(prootPath)
-            add("--link2symlink")
-            add("--kill-on-exit")
-            add("--root-id")
-            addProotCompatibilityOptions(compatibility)
-            add("--rootfs=$rootfsPath")
-            addProotBindMounts(mounts)
-            launchProfile?.addBindings(this)
-            add("--cwd=$guestHome")
-            addAll(additionalProotArguments)
-            add("/usr/bin/env")
-            add("-i")
-            add("HOME=$guestHome")
-            add("USER=root")
-            add("LOGNAME=root")
-            add("SHELL=/bin/sh")
-            addAll(guestEnvironment)
-            add("DISPLAY=:0")
-            if (audioAuthDirectory != null) {
-                add("PULSE_SERVER=${AudioEndpoint.GUEST_SERVER}")
-                add("PULSE_COOKIE=${AudioEndpoint.GUEST_AUTH_DIRECTORY}/${AudioEndpoint.COOKIE_NAME}")
+            val guestVariables = mutableListOf<String>().apply {
+                add("HOME=$guestHome")
+                add("USER=root")
+                add("LOGNAME=root")
+                add("SHELL=/bin/sh")
+                addAll(guestEnvironment)
+                add("DISPLAY=:0")
+                if (audioAuthDirectory != null) {
+                    add("PULSE_SERVER=${AudioEndpoint.GUEST_SERVER}")
+                    add("PULSE_COOKIE=${AudioEndpoint.GUEST_AUTH_DIRECTORY}/${AudioEndpoint.COOKIE_NAME}")
+                }
+                add("XDG_SESSION_TYPE=x11")
+                add("XDG_CURRENT_DESKTOP=${environment.kind.desktopName}")
+                add("DESKTOP_SESSION=${environment.id}")
+                add("GDK_BACKEND=x11")
+                add("QT_QPA_PLATFORM=xcb")
             }
-            add("XDG_SESSION_TYPE=x11")
-            add("XDG_CURRENT_DESKTOP=${environment.kind.desktopName}")
-            add("DESKTOP_SESSION=${environment.id}")
-            add("GDK_BACKEND=x11")
-            add("QT_QPA_PLATFORM=xcb")
             if (configuration.touchScaleEnabled) {
-                add("GDK_SCALE=2")
-                add("QT_SCALE_FACTOR=2")
-                add("XCURSOR_SIZE=48")
+                guestVariables += listOf("GDK_SCALE=2", "QT_SCALE_FACTOR=2", "XCURSOR_SIZE=48")
             }
             val desktopCommand =
                 buildList {
@@ -151,7 +149,14 @@ object ProotDesktopLaunchBuilder {
                 }
             val overriddenCommand =
                 ProotEnvironmentResolver.applyManagedOverrides(desktopCommand, managedEnvironment)
-            addAll(launchProfile?.wrapGuestCommand(overriddenCommand) ?: overriddenCommand)
+            addAll(
+                RootfsExecutionCommand.build(
+                    backend, prootPath, chrootNgPath, rootfsPath, guestHome,
+                    mounts, launchProfile, compatibility, additionalProotArguments,
+                    guestVariables, overriddenCommand,
+                    launchOptions,
+                ),
+            )
         }
 
     internal fun compositorScript(

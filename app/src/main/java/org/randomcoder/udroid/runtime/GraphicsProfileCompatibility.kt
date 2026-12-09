@@ -7,6 +7,8 @@ import android.hardware.HardwareBuffer
 import android.os.Build
 import org.randomcoder.udroid.virgl.VenusGuestRuntimeInstaller
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 
 data class GraphicsProfileSupport(
     val available: Boolean,
@@ -18,6 +20,8 @@ internal data class GraphicsDeviceSupport(
     val openGlEsVersion: Int,
     val vulkanVersion: Int,
     val hardwareBuffer: Boolean,
+    val maliSphalLibrary: Boolean = false,
+    val sphalRuntimePackaged: Boolean = false,
 )
 
 internal data class GraphicsGuestSupport(
@@ -26,6 +30,7 @@ internal data class GraphicsGuestSupport(
     val vulkanIcd: Boolean,
     val virgl: Boolean,
     val venus: Boolean,
+    val glibcArm64: Boolean = false,
 )
 
 object GraphicsProfileCompatibilityProbe {
@@ -75,6 +80,13 @@ object GraphicsProfileCompatibilityProbe {
                     device.hardwareBuffer to "This device cannot allocate GPU hardware buffers",
                     guest.venus to "A compatible Mesa Venus driver is not available in Linux",
                 ),
+            DesktopGraphicsProfile.MALI_SPHAL_EXPERIMENTAL to
+                firstFailure(
+                    device.arm64 to "Mali SPHAL is available only on arm64 devices",
+                    device.sphalRuntimePackaged to "The Mali SPHAL runtime is not in this build",
+                    device.maliSphalLibrary to "No readable Mali vendor graphics library was found",
+                    guest.glibcArm64 to "Mali SPHAL needs an arm64 glibc Linux system",
+                ),
             DesktopGraphicsProfile.GFXSTREAM_EXPERIMENTAL to
                 require(GFXSTREAM_PROFILE_ENABLED, "gfxstream is not enabled in this build"),
         )
@@ -105,6 +117,8 @@ object GraphicsProfileCompatibilityProbe {
             openGlEsVersion = openGlEsVersion,
             vulkanVersion = vulkanVersion,
             hardwareBuffer = hardwareBuffer,
+            maliSphalLibrary = SphalDeviceLibraries.maliLibrary() != null,
+            sphalRuntimePackaged = SphalRuntimeInstaller.isPackaged(context),
         )
     }
 
@@ -147,6 +161,12 @@ object GraphicsProfileCompatibilityProbe {
             vulkanIcd = icds.isNotEmpty(),
             virgl = hasDriDriver("virtio_gpu_dri.so"),
             venus = VenusGuestRuntimeInstaller.requiresBundledMesa(rootfs) || systemVenus,
+            glibcArm64 =
+                listOf(
+                    "lib/ld-linux-aarch64.so.1",
+                    "lib64/ld-linux-aarch64.so.1",
+                    "lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+                ).any { Files.exists(File(rootfs, it).toPath(), LinkOption.NOFOLLOW_LINKS) },
         )
     }
 

@@ -16,7 +16,6 @@ fun workspaceJourney(
     requestedDestination: UdroidDestination,
     hasInstalledLinux: Boolean,
     hasInstallation: Boolean,
-    compactNavigation: Boolean,
 ): WorkspaceJourney {
     val stage =
         when {
@@ -36,21 +35,18 @@ fun workspaceJourney(
         }
     val destinations =
         if (hasInstalledLinux) {
-            UdroidDestination.entries.filterNot {
-                it == UdroidDestination.SYSTEM ||
-                    it == UdroidDestination.MOUNTS ||
-                    it == UdroidDestination.MOUNT_EDITOR ||
-                    it == UdroidDestination.ENVIRONMENT ||
-                    it == UdroidDestination.DESKTOP ||
-                    (compactNavigation && it == UdroidDestination.DEVICE)
-            }
+            listOf(
+                UdroidDestination.DISTROS,
+                UdroidDestination.APPS,
+                UdroidDestination.DEVICE,
+                UdroidDestination.ABOUT,
+            )
         } else {
-            buildList {
-                add(UdroidDestination.HOME)
-                add(UdroidDestination.DISTROS)
-                if (!compactNavigation) add(UdroidDestination.DEVICE)
-                add(UdroidDestination.ABOUT)
-            }
+            listOf(
+                UdroidDestination.DISTROS,
+                UdroidDestination.DEVICE,
+                UdroidDestination.ABOUT,
+            )
         }
     return WorkspaceJourney(
         stage = stage,

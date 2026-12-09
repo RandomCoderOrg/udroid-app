@@ -594,6 +594,13 @@ private fun automaticManagedEnvironmentValues(
         DesktopGraphicsProfile.VENUS_EXPERIMENTAL -> {
             set("VN_DEBUG", "vtest")
         }
+        DesktopGraphicsProfile.MALI_SPHAL_EXPERIMENTAL -> {
+            set("HYBRIS_TLS_PRELOAD", org.randomcoder.udroid.runtime.SphalDeviceLibraries.maliLibrary() ?: "<unavailable>")
+            set("LD_PRELOAD", "${org.randomcoder.udroid.runtime.SphalRuntimeInstaller.GUEST_DIRECTORY}/lib/libhybris-common.so.1")
+            set("LD_LIBRARY_PATH", "${org.randomcoder.udroid.runtime.SphalRuntimeInstaller.GUEST_DIRECTORY}/lib/zenfox:" +
+                "${org.randomcoder.udroid.runtime.SphalRuntimeInstaller.GUEST_DIRECTORY}/lib")
+            org.randomcoder.udroid.runtime.SphalDeviceLibraries.vulkanLibrary()?.let { set("MALI_ICD_LIB", it) }
+        }
         DesktopGraphicsProfile.GFXSTREAM_EXPERIMENTAL -> Unit
     }
     return values

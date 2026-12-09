@@ -1,0 +1,11 @@
+prefix=/opt/proot-sphal
+exec_prefix=${prefix}
+libdir=/opt/proot-sphal/lib
+includedir=${prefix}/include
+
+Name: hybris-hardware
+Description: libhybris hardware library
+Version: 0.1.0
+Requires: 
+Libs: -L${libdir} -lhardware
+Cflags: -I${includedir} -I/work/src/android_headers -I/work/src/android_headers/libnfc-nxp

@@ -523,6 +523,37 @@ class RuntimeSupervisorService : Service() {
         return true
     }
 
+    fun stopRootfs(rootfsName: String) {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "Stopping a Linux system must run on the main thread"
+        }
+        val snapshot = app.runtimeState.current()
+        if (
+            snapshot.desktop.rootfsName == rootfsName &&
+            snapshot.desktop.phase in
+            setOf(
+                DesktopSessionPhase.STARTING,
+                DesktopSessionPhase.RUNNING,
+                DesktopSessionPhase.STOPPING,
+            )
+        ) {
+            stopDesktop()
+        }
+        stopApplicationsForRootfs(rootfsName)
+        val tabs = terminalTabs.all().filter { it.rootfsName == rootfsName }
+        if (tabs.isEmpty()) return
+        if (tabs.size == terminalTabs.size()) {
+            stopRuntime(userRequested = true)
+            return
+        }
+        tabs.forEach { tab ->
+            if (terminalTabs.beginClose(tab.id) != null) {
+                publishTerminalCloseState("Closing ${tab.title}")
+                terminateTerminalTab(tab)
+            }
+        }
+    }
+
     fun currentDesktopSession(): DesktopSessionSnapshot = app.runtimeState.current().desktop
 
     fun currentAudioSession(): AudioSessionSnapshot = audioController.current()
@@ -963,6 +994,12 @@ class RuntimeSupervisorService : Service() {
                                     request.configuration.virglServerMode,
                                     rootfs,
                                 )
+                            DesktopGraphicsProfile.MALI_SPHAL_EXPERIMENTAL ->
+                                graphicsLaunchProfile(
+                                    request.configuration.graphicsProfile,
+                                    request.configuration.virglServerMode,
+                                    rootfs,
+                                )
                             DesktopGraphicsProfile.GFXSTREAM_EXPERIMENTAL -> {
                                 lateinit var host: GfxstreamHostController
                                 host =
@@ -1337,6 +1374,13 @@ class RuntimeSupervisorService : Service() {
             DesktopGraphicsProfile.VENUS_EXPERIMENTAL,
             -> virglLaunchProfile(profile, virglServerMode, rootfs)
             DesktopGraphicsProfile.GFXSTREAM_EXPERIMENTAL -> null
+            DesktopGraphicsProfile.MALI_SPHAL_EXPERIMENTAL ->
+                SphalProotLaunchProfile(
+                    runtimeDirectory = SphalRuntimeInstaller.install(this),
+                    maliLibrary = checkNotNull(SphalDeviceLibraries.maliLibrary()),
+                    vulkanLibrary = SphalDeviceLibraries.vulkanLibrary(),
+                    extraVendorDirectories = SphalDeviceLibraries.extraVendorDirectories(),
+                )
             else -> EnvironmentProotLaunchProfile.from(profile)
         }
     }
@@ -1619,7 +1663,7 @@ class RuntimeSupervisorService : Service() {
             component = "supervisor",
             severity = "info",
             event = "terminal_start_requested",
-            message = "Starting a supervised PRoot terminal generation",
+            message = "Starting a supervised Linux terminal generation",
             bootId = bootId,
         )
 
@@ -1682,7 +1726,7 @@ class RuntimeSupervisorService : Service() {
                 component = "terminal",
                 severity = "info",
                 event = "session_started",
-                message = "Interactive PRoot terminal started",
+                message = "Interactive Linux terminal started",
                 bootId = bootId,
                 fields =
                     mapOf(
@@ -1807,6 +1851,19 @@ class RuntimeSupervisorService : Service() {
         val exitCode = session.exitStatus
         val beforeExit = app.runtimeState.current()
         val expected = !beforeExit.desiredRunning || beforeExit.phase == RuntimePhase.STOPPING
+        if (!expected && exitCode != 0) {
+            val output = session.emulator?.screen?.transcriptText?.takeLast(4096).orEmpty().trim()
+            if (output.isNotEmpty()) {
+                app.journal.append(
+                    component = "terminal",
+                    severity = "error",
+                    event = "session_output",
+                    message = output,
+                    bootId = beforeExit.bootId,
+                    fields = mapOf("exit_code" to exitCode),
+                )
+            }
+        }
 
         if (terminalTabs.size() > 0) {
             attachActiveTerminalToViews()
@@ -2138,6 +2195,16 @@ class RuntimeSupervisorService : Service() {
             ).start().waitFor()
             check(status == 0 || status == 1) { "pkill exited with status $status" }
         }.onFailure { Log.w("uDroidRuntime", "Could not signal Linux session $sessionId", it) }
+    }
+
+    private fun stopApplicationsForRootfs(rootfsName: String) {
+        synchronized(applicationProcesses) {
+            applicationProcesses.keys
+                .filter { it.first == rootfsName }
+                .forEach { key ->
+                    applicationProcesses.remove(key)?.let(::stopApplication)
+                }
+        }
     }
 
     private fun stopApplicationProcesses() {
