@@ -85,9 +85,9 @@ environment.
 - `scripts/launch-kde.sh` is an X11/KWin-X11 launcher.
 - No Wayland socket bind mount or per-session runtime directory.
 - Guest Wayland dependencies are absent from the qualification set.
-- `libgbm.so.1` (over AHardwareBuffer) and the kernel-less DRM shim exist in
-  ZenFox but are deliberately excluded, so a compositor expecting a render node
-  or GBM device cannot start without them.
+- `libgbm.so.1` (over AHardwareBuffer) and a kernel-less `libdrm.so.2` are now
+  packaged. `proot-wayland-run` preloads the DRM interposer by default, so
+  `/dev/dri/card*` and `renderD*` open as fake AHardwareBuffer-backed devices.
 
 ## Phase 0: nested-Weston spike
 
@@ -128,6 +128,22 @@ Exit criteria:
 
 The harness result decides which gap is addressed first.
 
+### Phase 0 evidence (2026-12-12)
+
+Weston 14.0.2 on the X11 backend, Mali-G57 MC3, Ubuntu guest under PRoot:
+
+- `wayland-info`, `weston-simple-egl`, `vkcube --wsi wayland`,
+  `glmark2-es2-wayland`, and `gtk4-demo` passed.
+- EGL advertised 29 dmabuf formats; presentation used `XRGB8888` with
+  `modifier=0` (linear) and zero-copy.
+- Vulkan ran `ZERO-COPY sync (AHB + linux-dmabuf)`.
+- `weston-simple-dmabuf-egl` needed the fake render node; it is a client-side
+  `/dev/dri/renderD128` open, not an import-path failure.
+- `mpv` was blocked by the packaged `libOpenCL.so.1` exporting only the 1.0
+  symbol version while Ubuntu's `libavfilter` requires `OPENCL_1.2`.
+- Every client logged one buffer still held at teardown; the fix attaches NULL
+  and commits before the bounded release wait.
+
 ## Phase 1: harden Mali WSI Wayland
 
 Upstream work in ZenFox's MIT repository, in this order. Each item is small
@@ -167,9 +183,9 @@ traffic contains no protocol errors.
    path in the launch profile.
 5. Add a probe that passes a real dmabuf fd over the Wayland socket through
    PRoot, to establish `SCM_RIGHTS` behavior beyond X11 DRI3.
-6. Decide whether `libgbm` and the fake DRM shim ship for compositor sessions.
-   If they do, qualify the KWin/Weston startup path; if not, state that the
-   packaged runtime supports Wayland clients only.
+6. Qualify the packaged fake render node beyond dmabuf clients. It makes
+   `weston-simple-dmabuf-egl` and GBM/EGL clients work; a full KMS compositor
+   still needs a display backend.
 7. Extend `probes/` with a Wayland present probe, and record results in
    `docs/QUALIFICATION.md`.
 
@@ -207,8 +223,8 @@ then maintenance cost, then desktop-environment coverage.
 - **AFBC versus linear modifiers.** The dominant corruption source. Must be
   solved by negotiation, not by a global environment variable.
 - **Render node and GBM expectations.** KWin and Weston expect a DRM device.
-  ZenFox's GBM-over-AHardwareBuffer and fake DRM shim are the only rootless
-  answer, and they are currently excluded from the packaged runtime.
+  The packaged fake `libdrm.so.2` and GBM-over-AHardwareBuffer cover client
+  allocation, but compositor backend startup on that pair is not qualified.
 - **fd passing through PRoot.** Wayland commits carry fds continuously. X11
   DRI3 proves the mechanism works, but it needs a dedicated soak test.
 - **Loader mixing.** ZenFox's EGL shim must not be loaded with the guest Mesa
