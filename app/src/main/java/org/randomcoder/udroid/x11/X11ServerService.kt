@@ -83,10 +83,11 @@ class X11ServerService : Service() {
                 requireNotNull(request.getString(X11ServerProtocol.KEY_RUNTIME_DIRECTORY)) {
                     "Missing X11 runtime directory"
                 }.let(::File)
-            val xkbRoot =
+            val rootfsXkbRoot =
                 requireNotNull(request.getString(X11ServerProtocol.KEY_XKB_ROOT)) {
                     "Missing XKB data directory"
                 }.let(::File)
+            val xkbRoot = X11XkbDataInstaller.resolve(this, rootfsXkbRoot)
             prepareRuntime(runtimeDirectory, xkbRoot)
             val socket = File(runtimeDirectory, ".X11-unix/X0")
             reply(

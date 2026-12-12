@@ -39,6 +39,7 @@ import org.randomcoder.udroid.audio.AudioSessionSnapshot
 import org.randomcoder.udroid.gfxstream.GfxstreamHostController
 import org.randomcoder.udroid.gfxstream.GfxstreamHostSnapshot
 import org.randomcoder.udroid.gfxstream.GfxstreamProotLaunchProfile
+import org.randomcoder.udroid.install.ProotRuntime
 import org.randomcoder.udroid.install.ProotRuntimeInstaller
 import org.randomcoder.udroid.linuxapps.LinuxApplication
 import org.randomcoder.udroid.virgl.VirglHostController
@@ -66,6 +67,7 @@ class RuntimeSupervisorService : Service() {
     private var nextTerminalNumber = 1
     private var openingRootfs: String? = null
     private var coldOpenCallback: ((Result<String>) -> Unit)? = null
+    private var startingBootId: String? = null
     private var terminalTabsRefreshPending = false
     private var terminalCursorStyle = TerminalEmulator.DEFAULT_TERMINAL_CURSOR_STYLE
     private val ownedDesktop = AtomicReference<OwnedDesktopProcess?>(null)
@@ -261,15 +263,6 @@ class RuntimeSupervisorService : Service() {
                 val configuration = effectiveAudioConfiguration(rootfsName, allowMicrophone = true)
                 startRuntimeForeground("Starting Linux terminal…", configuration)
                 startRuntime(rootfsName, configuration)
-                coldOpenCallback?.takeIf { openingRootfs == rootfsName }?.let { complete ->
-                    coldOpenCallback = null
-                    openingRootfs = null
-                    val tab = terminalTabs.active()
-                    complete(
-                        if (tab != null && tab.rootfsName == rootfsName && tab.value.isRunning) Result.success(tab.id)
-                        else Result.failure(IllegalStateException(app.runtimeState.current().message)),
-                    )
-                }
                 START_STICKY
             }
 
@@ -315,9 +308,15 @@ class RuntimeSupervisorService : Service() {
         closeGfxstreamHost()
         closeVirglHost()
         stopApplicationProcesses()
-        audioController.stop(app.runtimeState.current().bootId)
-        applicationExecutor.shutdownNow()
         val snapshot = app.runtimeState.current()
+        // Abort any start still waiting for display :0 before stopping X11: stop()
+        // fails pending whenReady callbacks synchronously, and the startRuntime
+        // callback only proceeds while startingBootId still matches the attempt.
+        startingBootId = null
+        abandonColdOpen("The Linux runtime service was destroyed before it finished starting")
+        x11Controller.stop(snapshot.bootId)
+        audioController.stop(snapshot.bootId)
+        applicationExecutor.shutdownNow()
         app.journal.append(
             component = "supervisor",
             severity = if (snapshot.desiredRunning) "warning" else "info",
@@ -360,6 +359,8 @@ class RuntimeSupervisorService : Service() {
                 complete(Result.failure(IllegalStateException("This Linux filesystem is being changed")))
             app.runtimeState.current().phase == RuntimePhase.STOPPING ->
                 complete(Result.failure(IllegalStateException("Linux is stopping")))
+            app.runtimeState.current().phase == RuntimePhase.STARTING ->
+                complete(Result.failure(IllegalStateException("Linux is already starting")))
             existing != null && !newTab -> {
                 selectTerminalTab(existing.id)
                 complete(Result.success(existing.id))
@@ -1646,9 +1647,16 @@ class RuntimeSupervisorService : Service() {
             }
             return
         }
+        if (startingBootId != null) {
+            // A runtime generation is already starting in this service instance.
+            // Do not begin a second one; any pending cold-open for the same rootfs
+            // is left for the in-flight generation to complete.
+            return
+        }
         nextTerminalNumber = 1
 
         val bootId = UUID.randomUUID().toString()
+        startingBootId = bootId
         publishState(
             app.runtimeState.update {
                 RuntimeSnapshot(
@@ -1667,7 +1675,7 @@ class RuntimeSupervisorService : Service() {
             bootId = bootId,
         )
 
-        runCatching {
+        val prepared = runCatching {
             check(requestedRootfsName == null || app.rootfsRegistry.maintenanceRootfs != requestedRootfsName) {
                 "This Linux filesystem is being changed"
             }
@@ -1686,79 +1694,155 @@ class RuntimeSupervisorService : Service() {
                         fields = mapOf("exception" to error.javaClass.name),
                     )
                 }
-            val x11SocketDirectory = x11Controller.start(rootfs, bootId)
-            ProotTerminalLaunchBuilder.create(
-                context = this,
-                runtime = runtime,
-                rootfs = rootfs,
-                x11SocketDirectory = x11SocketDirectory,
-                audioEndpoint = audioController.endpoint(),
-                launchProfile = graphicsLaunchProfile(graphicsProfile, virglServerMode, rootfs),
-            )
-        }.mapCatching { launch ->
-            app.journal.appendCommand(
-                component = "terminal",
-                command = launch.arguments.toList(),
-                bootId = bootId,
-                fields =
-                    mapOf(
-                        "rootfs" to launch.rootfs.name,
-                        "working_directory" to launch.workingDirectory,
-                    ),
-            )
-            launch to createTerminalSession(launch)
-        }.onSuccess { (launch, tab) ->
-            attachActiveTerminalToViews()
-            val session = tab.value
-            val running =
-                app.runtimeState.update {
-                    it.copy(
-                        phase = RuntimePhase.RUNNING,
-                        desiredRunning = true,
-                        message = "${tab.title} is running · PID ${session.pid}",
-                        childPid = session.pid.toLong(),
-                        rootfsName = launch.rootfs.name,
-                    )
-                }
-            publishState(running)
-            updateNotification("Linux terminal is running")
-            app.journal.append(
-                component = "terminal",
-                severity = "info",
-                event = "session_started",
-                message = "Interactive Linux terminal started",
-                bootId = bootId,
-                fields =
-                    mapOf(
-                        "pid" to session.pid,
-                        "rootfs" to launch.rootfs.name,
-                        "tab_id" to tab.id,
-                        "mounts" to launch.mounts.joinToString { it.argument },
-                        "terminal" to "termux-v0.118.3",
-                    ),
-            )
-        }.onFailure { error ->
-            val failed =
-                app.runtimeState.update {
-                    it.copy(
-                        phase = RuntimePhase.CRASHED,
-                        desiredRunning = false,
-                        message = error.message ?: error.javaClass.simpleName,
-                        childPid = null,
-                    )
-                }
-            publishState(failed)
-            app.journal.append(
-                component = "supervisor",
-                severity = "error",
-                event = "terminal_start_failed",
-                message = failed.message,
-                bootId = bootId,
-                fields = mapOf("exception" to error.javaClass.name),
-            )
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            // The returned socket directory is only valid after the server reports
+            // READY; the whenReady callback below supplies it when launching.
+            x11Controller.start(rootfs, bootId)
+            RuntimeStartContext(runtime, rootfs, graphicsProfile, virglServerMode)
         }
+        prepared.onFailure { error -> failRuntimeStart(bootId, requestedRootfsName, error) }
+        prepared.onSuccess { start ->
+            publishState(
+                app.runtimeState.update { it.copy(message = "Waiting for display :0 to become ready") },
+            )
+            updateNotification("Starting embedded X11 display…")
+            val timeout =
+                Runnable {
+                    val current = app.runtimeState.current()
+                    if (current.bootId == bootId && current.phase == RuntimePhase.STARTING) {
+                        failRuntimeStart(
+                            bootId,
+                            requestedRootfsName,
+                            IllegalStateException("Embedded X11 display :0 did not become ready"),
+                        )
+                    }
+                }
+            mainHandler.postDelayed(timeout, X11_READY_TIMEOUT_MS)
+            x11Controller.whenReady { socketDirectory ->
+                mainHandler.removeCallbacks(timeout)
+                val current = app.runtimeState.current()
+                if (current.bootId != bootId ||
+                    current.phase != RuntimePhase.STARTING ||
+                    startingBootId != bootId
+                ) {
+                    // This generation was stopped or the service was destroyed while
+                    // waiting; do not launch into a torn-down runtime.
+                    return@whenReady
+                }
+                startingBootId = null
+                val result = runCatching {
+                    checkNotNull(socketDirectory) {
+                        x11Controller.failureDetail ?: "Embedded X11 display :0 is unavailable"
+                    }
+                    val launch =
+                        ProotTerminalLaunchBuilder.create(
+                            context = this,
+                            runtime = start.runtime,
+                            rootfs = start.rootfs,
+                            x11SocketDirectory = socketDirectory,
+                            audioEndpoint = audioController.endpoint(),
+                            launchProfile =
+                                graphicsLaunchProfile(start.graphicsProfile, start.virglServerMode, start.rootfs),
+                        )
+                    app.journal.appendCommand(
+                        component = "terminal",
+                        command = launch.arguments.toList(),
+                        bootId = bootId,
+                        fields =
+                            mapOf(
+                                "rootfs" to launch.rootfs.name,
+                                "working_directory" to launch.workingDirectory,
+                            ),
+                    )
+                    launch to createTerminalSession(launch)
+                }
+                result.onSuccess { (launch, tab) ->
+                    attachActiveTerminalToViews()
+                    val session = tab.value
+                    val running =
+                        app.runtimeState.update {
+                            it.copy(
+                                phase = RuntimePhase.RUNNING,
+                                desiredRunning = true,
+                                message = "${tab.title} is running · PID ${session.pid}",
+                                childPid = session.pid.toLong(),
+                                rootfsName = launch.rootfs.name,
+                            )
+                        }
+                    publishState(running)
+                    updateNotification("Linux terminal is running")
+                    app.journal.append(
+                        component = "terminal",
+                        severity = "info",
+                        event = "session_started",
+                        message = "Interactive Linux terminal started",
+                        bootId = bootId,
+                        fields =
+                            mapOf(
+                                "pid" to session.pid,
+                                "rootfs" to launch.rootfs.name,
+                                "tab_id" to tab.id,
+                                "mounts" to launch.mounts.joinToString { it.argument },
+                                "terminal" to "termux-v0.118.3",
+                            ),
+                    )
+                    completeColdOpen(requestedRootfsName, Result.success(tab.id))
+                }.onFailure { error -> failRuntimeStart(bootId, requestedRootfsName, error) }
+            }
+        }
+    }
+
+    private fun failRuntimeStart(
+        bootId: String,
+        rootfsName: String?,
+        error: Throwable,
+    ) {
+        startingBootId = null
+        val failed =
+            app.runtimeState.update {
+                it.copy(
+                    phase = RuntimePhase.CRASHED,
+                    desiredRunning = false,
+                    message = error.message ?: error.javaClass.simpleName,
+                    childPid = null,
+                )
+            }
+        publishState(failed)
+        app.journal.append(
+            component = "supervisor",
+            severity = "error",
+            event = "terminal_start_failed",
+            message = failed.message,
+            bootId = bootId,
+            fields = mapOf("exception" to error.javaClass.name),
+        )
+        completeColdOpen(rootfsName, Result.failure(error))
+        // Release the resources acquired while waiting for display :0 so a failed
+        // startup does not leak the bound X11 service/process or PulseAudio. The
+        // launch path may already have started a Virgl host via
+        // graphicsLaunchProfile, so tear that down too.
+        closeVirglHost()
+        // Safe to stop unconditionally: a desktop or Linux-app launch requires
+        // RuntimePhase.RUNNING plus a live terminal tab (see startDesktopInternal
+        // and launchLinuxApplication), and handleSessionFinished stops X11 when the
+        // last tab exits. A failed STARTING generation therefore owns the display.
+        x11Controller.stop(bootId)
+        audioController.stop(bootId)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun completeColdOpen(rootfsName: String?, result: Result<String>) {
+        val complete = coldOpenCallback?.takeIf { openingRootfs == rootfsName }
+        coldOpenCallback = null
+        openingRootfs = null
+        complete?.invoke(result)
+    }
+
+    private fun abandonColdOpen(message: String) {
+        val complete = coldOpenCallback
+        coldOpenCallback = null
+        openingRootfs = null
+        complete?.invoke(Result.failure(IllegalStateException(message)))
     }
 
     private fun createTerminalSession(launch: ProotTerminalLaunch): TerminalTab<TerminalSession> {
@@ -1937,11 +2021,11 @@ class RuntimeSupervisorService : Service() {
 
     private fun stopRuntime(userRequested: Boolean) {
         val current = app.runtimeState.current()
+        startingBootId = null
         pendingDesktopRestart.set(null)
         stopDesktopProcess(restarting = false)
         stopApplicationProcesses()
         closeVirglHost()
-        x11Controller.stop(current.bootId)
         audioController.stop(current.bootId)
         val stopping =
             app.runtimeState.update {
@@ -1957,6 +2041,8 @@ class RuntimeSupervisorService : Service() {
                 )
             }
         publishState(stopping)
+        abandonColdOpen("Linux is stopping")
+        x11Controller.stop(current.bootId)
         app.journal.append(
             component = "supervisor",
             severity = "info",
@@ -2354,6 +2440,7 @@ class RuntimeSupervisorService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val GRACEFUL_STOP_TIMEOUT_MS = 3_000L
         private const val FORCE_STOP_TIMEOUT_MS = 3_000L
+        private const val X11_READY_TIMEOUT_MS = 25_000L
         private const val TERMINAL_TITLE_REFRESH_INTERVAL_MS = 50L
         private const val TRANSCRIPT_ROWS = 8_000
         private const val DEFAULT_COLUMNS = 80
@@ -2388,6 +2475,13 @@ class RuntimeSupervisorService : Service() {
     }
 
     private data class OwnedApplication(val process: Process, val sessionId: Int)
+
+    private data class RuntimeStartContext(
+        val runtime: ProotRuntime,
+        val rootfs: File,
+        val graphicsProfile: DesktopGraphicsProfile,
+        val virglServerMode: VirglServerMode,
+    )
 
     private data class DesktopLaunchRequest(
         val rootfsName: String,

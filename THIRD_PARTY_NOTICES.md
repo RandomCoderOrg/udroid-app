@@ -128,6 +128,23 @@ search support.
 XZ for Java streams pinned PRoot-Distro `.tar.xz` root filesystems into the
 existing PRoot-aware tar extraction path.
 
+## X.Org XKB configuration data (xkeyboard-config)
+
+- Project: <https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config>
+- Version: `2.42`, packaged as Debian `xkb-data` `2.42-1`
+- Package URL:
+  <https://deb.debian.org/debian/pool/main/x/xkeyboard-config/xkb-data_2.42-1_all.deb>
+- Package SHA-256:
+  `196ff18533382f64e057ea49df2bb486bd4275a4cc0917361edb560b8756dada`
+- License: MIT/X11-style; the full copyright and license text is bundled as
+  `COPYING` inside the asset
+- Bundled asset: `app/src/main/assets/runtime/xkb/xkb-data.zip`, containing
+  `rules/`, `symbols/`, `keycodes/`, `types/`, `compat/`, and `geometry/`
+
+The embedded X11 server uses this tree when the installed rootfs does not ship
+`/usr/share/X11/xkb`. `tools/build-xkb-data-asset.sh` reproduces the asset from
+the pinned package and verifies its checksum.
+
 ## Distribution marks
 
 - Project: <https://github.com/simple-icons/simple-icons>
