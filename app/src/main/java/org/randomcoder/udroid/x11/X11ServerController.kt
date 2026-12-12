@@ -64,6 +64,9 @@ class X11ServerController(
                         bootId = request.bootId,
                     )
                 }
+                // Fail any waiters so the owner can shut down cleanly instead of
+                // hanging forever in STARTING.
+                readyCallbacks.toList().also(readyCallbacks::removeAll).forEach { it(null) }
             }
 
             override fun onBindingDied(name: ComponentName) {
@@ -81,9 +84,12 @@ class X11ServerController(
         check(socketDirectory.mkdirs() || socketDirectory.isDirectory) {
             "Could not prepare the private X11 socket directory"
         }
+        // Preferred XKB source; X11ServerService falls back to the bundled
+        // xkeyboard-config tree when the distro does not ship one.
         val xkbRoot = File(rootfs, "usr/share/X11/xkb")
         val request = StartRequest(runtimeDirectory, xkbRoot, bootId)
         failureDetail = null
+        ready = false
         pendingStart = request
 
         journal.append(
@@ -153,7 +159,7 @@ class X11ServerController(
             ?.takeIf(File::isDirectory)
 
     fun whenReady(rootfs: File, bootId: String?, callback: (File?) -> Unit) {
-        // A terminal-only distro may have failed to supply XKB data for the shared display.
+        // Start the shared display on demand when no generation has requested it yet.
         if (pendingStart == null && (bootId == null || runCatching { start(rootfs, bootId) }.isFailure)) {
             pendingStart = null
             callback(null)
