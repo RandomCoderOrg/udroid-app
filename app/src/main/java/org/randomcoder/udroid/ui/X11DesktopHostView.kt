@@ -2,12 +2,17 @@ package org.randomcoder.udroid.ui
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
@@ -24,6 +29,25 @@ import java.nio.charset.StandardCharsets.UTF_8
 
 internal class X11DesktopHostView(context: Context) : FrameLayout(context) {
     val displayView = X11DisplayView(context)
+    private val cursorSurfaceView =
+        object : SurfaceView(context) {
+            override fun onTouchEvent(event: MotionEvent): Boolean = false
+        }.apply {
+            holder.setFormat(PixelFormat.TRANSLUCENT)
+            setZOrderMediaOverlay(true)
+            isClickable = false
+            isFocusable = false
+            isFocusableInTouchMode = false
+        }
+    private var cursorSurfaceConsumer: ((Surface?) -> Unit)? = null
+    private val cursorState = IntArray(6)
+    private val cursorPlacer: Choreographer.FrameCallback =
+        Choreographer.FrameCallback {
+            if (displayView.isRendererAttached) {
+                displayView.updateCursorOverlay(cursorSurfaceView, cursorState)
+            }
+            Choreographer.getInstance().postFrameCallback(cursorPlacer)
+        }
 
     private val density = resources.displayMetrics.density
     private var keyboardStripHeight = dp(76)
@@ -75,6 +99,25 @@ internal class X11DesktopHostView(context: Context) : FrameLayout(context) {
             displayView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
         )
+        cursorSurfaceView.holder.addCallback(
+            object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {}
+
+                override fun surfaceChanged(
+                    holder: SurfaceHolder,
+                    format: Int,
+                    width: Int,
+                    height: Int,
+                ) {
+                    cursorSurfaceConsumer?.invoke(holder.surface)
+                }
+
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    cursorSurfaceConsumer?.invoke(null)
+                }
+            },
+        )
+        addView(cursorSurfaceView, LayoutParams(32, 32))
         buildPalette()
         addView(
             palette,
@@ -106,6 +149,15 @@ internal class X11DesktopHostView(context: Context) : FrameLayout(context) {
             releaseMouseButtons()
         }
         displayView.setOnCompanionInput(::markKeyboardChordUsed)
+    }
+
+    fun setCursorSurfaceConsumer(consumer: ((Surface?) -> Unit)?) {
+        val firstConsumer = cursorSurfaceConsumer == null
+        cursorSurfaceConsumer = consumer
+        if (firstConsumer && consumer != null) {
+            val surface = cursorSurfaceView.holder.surface
+            if (surface != null && surface.isValid) consumer(surface)
+        }
     }
 
     fun setPaletteVisible(visible: Boolean) {
@@ -707,7 +759,13 @@ internal class X11DesktopHostView(context: Context) : FrameLayout(context) {
 
     private fun dp(value: Int): Int = (value * density).roundToInt()
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        Choreographer.getInstance().postFrameCallback(cursorPlacer)
+    }
+
     override fun onDetachedFromWindow() {
+        Choreographer.getInstance().removeFrameCallback(cursorPlacer)
         releaseKeyboard()
         releaseMouseButtons()
         super.onDetachedFromWindow()

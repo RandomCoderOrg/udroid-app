@@ -141,6 +141,37 @@ class X11ServerController(
         readyCallbacks.toList().also(readyCallbacks::removeAll).forEach { it(null) }
     }
 
+    fun updateSurface(surface: android.view.Surface?) {
+        sendSurfaceMessage(X11ServerProtocol.MESSAGE_SURFACE, X11ServerProtocol.KEY_SURFACE, surface)
+    }
+
+    fun updateCursorSurface(surface: android.view.Surface?) {
+        sendSurfaceMessage(
+            X11ServerProtocol.MESSAGE_CURSOR_SURFACE,
+            X11ServerProtocol.KEY_CURSOR_SURFACE,
+            surface,
+        )
+    }
+
+    private fun sendSurfaceMessage(
+        what: Int,
+        key: String,
+        surface: android.view.Surface?,
+    ) {
+        val target = server ?: return
+        runCatching {
+            target.send(
+                Message.obtain(null, what).apply {
+                    arg1 = X11ServerProtocol.VERSION
+                    data =
+                        Bundle().apply {
+                            putParcelable(key, surface)
+                        }
+                },
+            )
+        }
+    }
+
     fun requestRendererConnection(callback: (ParcelFileDescriptor?) -> Unit) {
         rendererCallback = callback
         if (ready && !rendererRequestInFlight) sendRendererRequest()

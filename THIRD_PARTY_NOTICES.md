@@ -74,7 +74,7 @@ files. Theme names may identify their respective upstream projects.
 ## Termux:X11
 
 - Project: <https://github.com/termux/termux-x11>
-- Version: `0cb0203c283bfafbad380b90444296aa42af058d`
+- Version: `13d796df32cb83b35921b6263f724ced82d7a03c` (`v1.03.06`)
 - Imported module: `lorie`, including its pinned native Xorg dependencies
 - License: GNU General Public License version 3
 - Upstream license record: `third_party/termux-x11/LICENSE`

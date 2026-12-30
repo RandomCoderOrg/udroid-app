@@ -1,0 +1,536 @@
+uDroid: synchronize DMA-BUF CPU access, sample external AHB textures, publish transport capabilities, bound AHB handshakes, and export pixmaps through DRI3
+
+diff --git a/lorie/src/main/cpp/lorie/buffer.c b/lorie/src/main/cpp/lorie/buffer.c
+index 361eaf2..c30b7c9 100644
+--- a/lorie/src/main/cpp/lorie/buffer.c
++++ b/lorie/src/main/cpp/lorie/buffer.c
+@@ -21,6 +21,7 @@
+ #include <math.h>
+ #include <pixman.h>
+ #include <stdbool.h>
++#include <linux/dma-buf.h>
+ #include <linux/memfd.h>
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
+@@ -38,6 +39,17 @@
+ #include "buffer.h"
+ #include "drm_fourcc.h"
+ 
++static void waitUnlockFence(int32_t fence) {
++    if (fence < 0)
++        return;
++    struct pollfd pfd = { .fd = fence, .events = POLLIN };
++    int ret;
++    do {
++        ret = poll(&pfd, 1, -1);
++    } while (ret < 0 && errno == EINTR);
++    close(fence);
++}
++
+ // libEGL exports this only since API 26, weak so the library still loads below that.
+ __attribute__((weak)) EGLClientBuffer eglGetNativeClientBufferANDROID(const struct AHardwareBuffer* buffer);
+ 
+@@ -46,6 +58,7 @@ struct LorieBuffer {
+     LorieBuffer_Desc desc;
+ 
+     int8_t locked;
++    int8_t dmaBufSyncSupport;
+     bool importedFd;
+     void* lockedData;
+ 
+@@ -55,6 +68,7 @@ struct LorieBuffer {
+     off_t offset;
+ 
+     GLuint id;
++    GLuint externalId;
+     EGLImage image;
+     struct xorg_list link;
+ };
+@@ -81,6 +95,43 @@ static int memfd_create(const char *name, unsigned int flags) {
+ #endif
+ }
+ 
++enum {
++    DMA_BUF_SYNC_UNKNOWN = 0,
++    DMA_BUF_SYNC_SUPPORTED = 1,
++    DMA_BUF_SYNC_UNSUPPORTED = -1,
++};
++
++static int syncDmaBuf(int fd, uint64_t flags) {
++    struct dma_buf_sync sync = { .flags = flags };
++    int result;
++    do {
++        result = ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
++    } while (result < 0 && errno == EINTR);
++    return result;
++}
++
++static bool dmaBufCpuReadBegin(LorieBuffer *buffer) {
++    if (!buffer || buffer->desc.type != LORIEBUFFER_FD ||
++        buffer->dmaBufSyncSupport == DMA_BUF_SYNC_UNSUPPORTED)
++        return false;
++
++    if (syncDmaBuf(buffer->fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ) == 0) {
++        buffer->dmaBufSyncSupport = DMA_BUF_SYNC_SUPPORTED;
++        return true;
++    }
++
++    int error = errno;
++    if (buffer->dmaBufSyncSupport == DMA_BUF_SYNC_UNKNOWN &&
++        (error == ENOTTY || error == EINVAL || error == ENOSYS)) {
++        buffer->dmaBufSyncSupport = DMA_BUF_SYNC_UNSUPPORTED;
++    }
++    return false;
++}
++
++static void dmaBufCpuReadEnd(LorieBuffer *buffer) {
++    syncDmaBuf(buffer->fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
++}
++
+ static inline size_t alignToPage(size_t size) {
+     size_t page_size = sysconf(_SC_PAGE_SIZE);
+     return (size + page_size - 1) & ~(page_size - 1);
+@@ -281,8 +332,10 @@ __LIBC_HIDDEN__ void LorieBuffer_convert(LorieBuffer* buffer, int8_t type, int8_
+ 
+         if (__builtin_available(android 26, *)) {
+             if (AHardwareBuffer_lock(b, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, &data) == 0) {
++                int32_t fence = -1;
+                 pixman_blt(buffer->desc.data, data, buffer->desc.stride, (int) desc.stride, 32, 32, 0, 0, 0, 0, buffer->desc.width, buffer->desc.height);
+-                AHardwareBuffer_unlock(b, NULL);
++                AHardwareBuffer_unlock(b, &fence);
++                waitUnlockFence(fence);
+             }
+         }
+ 
+@@ -371,8 +424,11 @@ __LIBC_HIDDEN__ int LorieBuffer_unlock(LorieBuffer* buffer) {
+     }
+ 
+     if (buffer->desc.type == LORIEBUFFER_AHARDWAREBUFFER) {
+-        if (__builtin_available(android 26, *))
+-            ret = AHardwareBuffer_unlock(buffer->desc.buffer, NULL);
++        if (__builtin_available(android 26, *)) {
++            int32_t fence = -1;
++            ret = AHardwareBuffer_unlock(buffer->desc.buffer, &fence);
++            waitUnlockFence(fence);
++        }
+     }
+ 
+     buffer->lockedData = NULL;
+@@ -394,6 +450,24 @@ __LIBC_HIDDEN__ void LorieBuffer_sendHandleToUnixSocket(LorieBuffer* _Nonnull bu
+     }
+ }
+ 
++__LIBC_HIDDEN__ void LorieBuffer_sendRawAHardwareBufferHandleToUnixSocket(AHardwareBuffer* buffer, int socketFd) {
++    if (__builtin_available(android 26, *))
++        AHardwareBuffer_sendHandleToUnixSocket(buffer, socketFd);
++}
++
++__LIBC_HIDDEN__ int LorieBuffer_dupImportedFd(LorieBuffer* buffer, int* outFd, uint32_t* stride, uint32_t* offset) {
++    int fd;
++    if (!buffer || buffer->desc.type != LORIEBUFFER_FD || !buffer->importedFd || buffer->fd < 0)
++        return 0;
++    fd = dup(buffer->fd);
++    if (fd < 0)
++        return 0;
++    *outFd = fd;
++    *stride = buffer->desc.stride * 4;
++    *offset = (uint32_t) buffer->offset;
++    return 1;
++}
++
+ __LIBC_HIDDEN__ void LorieBuffer_recvHandleFromUnixSocket(int socketFd, LorieBuffer** outBuffer) {
+     LorieBuffer buffer = {0}, *ret = NULL;
+     // We should read buffer from socket despite outbuffer is NULL, otherwise we will get protocol error
+@@ -407,6 +481,8 @@ __LIBC_HIDDEN__ void LorieBuffer_recvHandleFromUnixSocket(int socketFd, LorieBuf
+ 
+     read(socketFd, &buffer, sizeof(buffer));
+     buffer.image = NULL; // Only for process-local use
++    buffer.id = 0;
++    buffer.externalId = 0;
+     buffer.locked = false;
+     buffer.lockedData = NULL;
+     if (buffer.desc.type == LORIEBUFFER_FD) {
+@@ -912,6 +988,17 @@ __LIBC_HIDDEN__ void LorieBuffer_attachToGL(LorieBuffer* buffer) {
+         // The renderer uploads the whole image the first time it draws the buffer, so we are not uploading pixels
+         glTexImage2D(GL_TEXTURE_2D, 0, format, buffer->desc.stride, buffer->desc.height, 0, format, GL_UNSIGNED_BYTE, NULL);
+     }
++
++    const char *extensions = (const char *) glGetString(GL_EXTENSIONS);
++    if (buffer->image && extensions && strstr(extensions, "GL_OES_EGL_image_external")) {
++        glGenTextures(1, &buffer->externalId);
++        glBindTexture(GL_TEXTURE_EXTERNAL_OES, buffer->externalId);
++        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, buffer->image);
++    }
+ }
+ 
+ __LIBC_HIDDEN__ void LorieBuffer_detachFromGL(LorieBuffer* buffer) {
+@@ -920,6 +1007,10 @@ __LIBC_HIDDEN__ void LorieBuffer_detachFromGL(LorieBuffer* buffer) {
+ 
+     glDeleteTextures(1, &buffer->id);
+     buffer->id = 0;
++    if (buffer->externalId) {
++        glDeleteTextures(1, &buffer->externalId);
++        buffer->externalId = 0;
++    }
+ 
+     if (buffer->image)
+         eglDestroyImageKHR(eglGetCurrentDisplay(), buffer->image);
+@@ -933,11 +1024,46 @@ __LIBC_HIDDEN__ void LorieBuffer_bindTexture(LorieBuffer *buffer) {
+     glBindTexture(GL_TEXTURE_2D, buffer->id);
+ }
+ 
++__LIBC_HIDDEN__ bool LorieBuffer_bindExternalTexture(LorieBuffer *buffer) {
++    if (!buffer || !buffer->externalId)
++        return false;
++
++    glBindTexture(GL_TEXTURE_EXTERNAL_OES, buffer->externalId);
++    return true;
++}
++
++__LIBC_HIDDEN__ bool LorieBuffer_cpuAccessBegin(LorieBuffer* buffer, bool write) {
++    if (!buffer || buffer->desc.type != LORIEBUFFER_FD ||
++        buffer->dmaBufSyncSupport == DMA_BUF_SYNC_UNSUPPORTED)
++        return false;
++
++    if (syncDmaBuf(buffer->fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ |
++                               (write ? DMA_BUF_SYNC_WRITE : 0)) == 0) {
++        buffer->dmaBufSyncSupport = DMA_BUF_SYNC_SUPPORTED;
++        return true;
++    }
++
++    int error = errno;
++    if (buffer->dmaBufSyncSupport == DMA_BUF_SYNC_UNKNOWN &&
++        (error == ENOTTY || error == EINVAL || error == ENOSYS)) {
++        buffer->dmaBufSyncSupport = DMA_BUF_SYNC_UNSUPPORTED;
++    }
++    return false;
++}
++
++__LIBC_HIDDEN__ void LorieBuffer_cpuAccessEnd(LorieBuffer* buffer, bool write) {
++    syncDmaBuf(buffer->fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ |
++                           (write ? DMA_BUF_SYNC_WRITE : 0));
++}
++
+ __LIBC_HIDDEN__ void LorieBuffer_uploadRows(LorieBuffer *buffer, int y1, int y2) {
+     if (!LorieBuffer_needsUpload(buffer))
+         return;
+ 
++    bool dmaBufRead = dmaBufCpuReadBegin(buffer);
+     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y1, buffer->desc.stride, y2 - y1, buffer->desc.format == AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, (uint32_t*) buffer->desc.data + (size_t) y1 * buffer->desc.stride);
++    if (dmaBufRead)
++        dmaBufCpuReadEnd(buffer);
+ }
+ 
+ __LIBC_HIDDEN__ unsigned int LorieBuffer_getGLTextureId(LorieBuffer *buffer) {
+diff --git a/lorie/src/main/cpp/lorie/buffer.h b/lorie/src/main/cpp/lorie/buffer.h
+index 1c1dab9..94ea22a 100644
+--- a/lorie/src/main/cpp/lorie/buffer.h
++++ b/lorie/src/main/cpp/lorie/buffer.h
+@@ -179,6 +179,8 @@ void LorieBuffer_detachFromGL(LorieBuffer* _Nullable buffer);
+  */
+ void LorieBuffer_bindTexture(LorieBuffer* _Nullable buffer);
+ 
++bool LorieBuffer_bindExternalTexture(LorieBuffer* _Nullable buffer);
++
+ /**
+  * Upload rows [y1, y2) of an fd-backed buffer into its bound texture.
+  *
+@@ -188,6 +190,12 @@ void LorieBuffer_bindTexture(LorieBuffer* _Nullable buffer);
+  */
+ void LorieBuffer_uploadRows(LorieBuffer* _Nullable buffer, int y1, int y2);
+ 
++/**
++ * Synchronize CPU access to an fd-backed DMA-BUF pixmap for an EXA access.
++ */
++bool LorieBuffer_cpuAccessBegin(LorieBuffer* _Nullable buffer, bool write);
++void LorieBuffer_cpuAccessEnd(LorieBuffer* _Nullable buffer, bool write);
++
+ /**
+  * Probes how a dma-buf backed buffer can be sampled directly. Must be done on GL thread.
+  */
+@@ -270,6 +278,9 @@ LorieBuffer* _Nullable LorieBufferList_first(struct xorg_list* _Nullable list);
+  */
+ LorieBuffer* _Nullable LorieBufferList_findById(struct xorg_list* _Nullable list, uint64_t id);
+ 
++void LorieBuffer_sendRawAHardwareBufferHandleToUnixSocket(AHardwareBuffer* _Nonnull buffer, int socketFd);
++int LorieBuffer_dupImportedFd(LorieBuffer* _Nonnull buffer, int* _Nonnull outFd, uint32_t* _Nonnull stride, uint32_t* _Nonnull offset);
++
+ /**
+  * Receives a raw AHardwareBuffer handle (not wrapped into a LorieBuffer) from an AF_UNIX socket.
+  * Used for buffers handed over directly by DRI3 clients, as opposed to LorieBuffer_recvHandleFromUnixSocket.
+diff --git a/lorie/src/main/cpp/lorie/xserver/InitOutput.c b/lorie/src/main/cpp/lorie/xserver/InitOutput.c
+index ed49fe6..4c9c2e0 100644
+--- a/lorie/src/main/cpp/lorie/xserver/InitOutput.c
++++ b/lorie/src/main/cpp/lorie/xserver/InitOutput.c
+@@ -24,7 +24,13 @@
+ #include <sys/mman.h>
+ #include <dri3.h>
+ #include <sys/stat.h>
++#include <sys/socket.h>
++#include <poll.h>
++#include <string.h>
+ #include <dlfcn.h>
++#include <X11/Xatom.h>
++#include "dix.h"
++#include "property.h"
+ #include "fb.h"
+ #include "inputstr.h"
+ #include "mipointer.h"
+@@ -52,6 +58,17 @@ extern void android_shmem_sysv_shm_force(uint8_t enable);
+ 
+ extern DeviceIntPtr lorieMouse, lorieKeyboard;
+ 
++#define AHB_HANDSHAKE_TIMEOUT_MS 3000
++static int lorieWaitForSocketEvent(int fd, short events) {
++    struct pollfd descriptor = { .fd = fd, .events = events, .revents = 0 };
++    int result;
++    do {
++        result = poll(&descriptor, 1, AHB_HANDSHAKE_TIMEOUT_MS);
++    } while (result < 0 && errno == EINTR);
++    return result == 1 && (descriptor.revents & events) != 0 &&
++           (descriptor.revents & (POLLERR | POLLNVAL)) == 0;
++}
++
+ #define CREATE_PIXMAP_USAGE_LORIEBUFFER_BACKED 5
+ 
+ struct vblank {
+@@ -106,9 +123,38 @@ static char *xstartup = NULL;
+ static char **xstartupArgv = NULL;
+ static char *documentTag = NULL;
+ 
++#define UDROID_X11_BUFFER_TRANSPORT_ATOM "_UDROID_X11_BUFFER_TRANSPORT"
++
++enum {
++    UDROID_X11_TRANSPORT_AHB_SOCKET = 1U << 0,
++    UDROID_X11_TRANSPORT_AHB_RGBA = 1U << 1,
++};
++
++static void loriePublishBufferTransportCapabilities(unused CallbackListPtr *callbacks,
++                                                    unused void *closure, void *data) {
++    ScreenPtr pScreen = data;
++    const CARD32 protocol[] = {
++        1,
++        UDROID_X11_TRANSPORT_AHB_SOCKET | UDROID_X11_TRANSPORT_AHB_RGBA,
++        1255, 0,
++        1257, 0,
++    };
++    Atom property = MakeAtom(UDROID_X11_BUFFER_TRANSPORT_ATOM,
++                             strlen(UDROID_X11_BUFFER_TRANSPORT_ATOM), TRUE);
++
++    if (property == BAD_RESOURCE ||
++        dixChangeWindowProperty(serverClient, pScreen->root, property,
++                                XA_CARDINAL, 32, PropModeReplace,
++                                sizeof(protocol) / sizeof(protocol[0]),
++                                protocol, FALSE) != Success)
++        log(ERROR, "Failed to publish uDroid X11 buffer transport capabilities");
++}
++
+ typedef struct {
+     LorieBuffer *buffer;
+     bool flipped, wasLocked, imported;
++    uint8_t dmaBufAccessDepth;
++    bool dmaBufAccessWrite;
+     void *locked;
+     void *mem;
+     RegionRec swapped;
+@@ -829,6 +875,10 @@ static Bool lorieScreenInit(ScreenPtr pScreen, unused int argc, unused char **ar
+     ShmRegisterFbFuncs(pScreen);
+     miSyncShmScreenInit(pScreen);
+ 
++    if (!AddCallback(&RootWindowFinalizeCallback,
++                     loriePublishBufferTransportCapabilities, NULL))
++        return FALSE;
++
+     return TRUE;
+ }                               /* end lorieScreenInit */
+ 
+@@ -1081,12 +1131,25 @@ static Bool lorieMapPixmap(PixmapPtr pPix, int index) {
+     if (priv->imported && !priv->mem)
+         LorieBuffer_waitFence(priv->buffer);
+ 
++    if (priv->buffer && !priv->mem) {
++        bool write = index == EXA_PREPARE_DEST || index == EXA_PREPARE_AUX_DEST;
++        if (priv->dmaBufAccessDepth || LorieBuffer_cpuAccessBegin(priv->buffer, write)) {
++            priv->dmaBufAccessDepth++;
++            priv->dmaBufAccessWrite |= write;
++        }
++    }
++
+     return TRUE;
+ }
+ 
+ static void lorieUnmapPixmap(PixmapPtr pPix) {
+     LoriePixmapPriv *priv = exaGetPixmapDriverPrivate(pPix);
+ 
++    if (priv->dmaBufAccessDepth && !--priv->dmaBufAccessDepth) {
++        LorieBuffer_cpuAccessEnd(priv->buffer, priv->dmaBufAccessWrite);
++        priv->dmaBufAccessWrite = false;
++    }
++
+     if (!priv->wasLocked) {
+         LorieBuffer_unlock(priv->buffer);
+         priv->locked = NULL;
+@@ -1323,16 +1386,28 @@ static LorieBuffer *lorieReceiveSocketBuffer(int fd, AHardwareBuffer_Desc *desc)
+     struct stat info;
+     uint8_t request = 1;
+     int r;
++    ssize_t write_result;
+ 
+     if (fstat(fd, &info) != 0 || !S_ISSOCK(info.st_mode)) {
+         log(ERROR, "DRI3: AHARDWAREBUFFER_SOCKET_FD: fd is not a socket");
+         return NULL;
+     }
++    if (!lorieWaitForSocketEvent(fd, POLLOUT)) {
++        log(ERROR, "DRI3: AHARDWAREBUFFER_SOCKET_FD: timed out sending acknowledgement");
++        return NULL;
++    }
+     // Sending signal to other end of socket to send buffer.
+-    if (write(fd, &request, 1) != 1) {
++    do {
++        write_result = write(fd, &request, 1);
++    } while (write_result < 0 && errno == EINTR);
++    if (write_result != 1) {
+         log(ERROR, "DRI3: AHARDWAREBUFFER_SOCKET_FD: failed to write to socket: %s", strerror(errno));
+         return NULL;
+     }
++    if (!lorieWaitForSocketEvent(fd, POLLIN)) {
++        log(ERROR, "DRI3: AHARDWAREBUFFER_SOCKET_FD: timed out waiting for buffer handle");
++        return NULL;
++    }
+     if ((r = LorieBuffer_recvAHardwareBufferHandleFromUnixSocket(fd, &ahb)) != 0 || !ahb) {
+         log(ERROR, "DRI3: AHARDWAREBUFFER_SOCKET_FD: failed to obtain AHardwareBuffer from socket: %d", r);
+         return NULL;
+@@ -1414,27 +1489,124 @@ static int lorieGetFormats(__unused ScreenPtr screen, CARD32 *num_formats, CARD3
+     return TRUE;
+ }
+ 
++static int lorieFdsFromPixmap(__unused ScreenPtr screen, PixmapPtr pixmap, int *fds, uint32_t *strides, uint32_t *offsets, uint64_t *modifier) {
++    LoriePixmapPriv *priv = LORIE_PIXMAP_PRIV_FROM_PIXMAP(pixmap);
++    LorieBuffer *buffer = lorieEnsureGpuSampleable(pixmap, LORIEBUFFER_AHARDWAREBUFFER);
++    const LorieBuffer_Desc *desc;
++    int sv[2] = { -1, -1 }, fd = -1;
++    struct cmsghdr *cmsg;
++
++    if (!buffer) {
++        int dfd = -1;
++        uint32_t stride = 0, offset = 0;
++        if (!priv || !priv->buffer || !LorieBuffer_dupImportedFd(priv->buffer, &dfd, &stride, &offset))
++            return 0;
++        fds[0] = dfd;
++        strides[0] = stride;
++        offsets[0] = offset;
++        *modifier = DRM_FORMAT_MOD_LINEAR;
++        return 1;
++    }
++    desc = LorieBuffer_description(buffer);
++
++    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
++        return 0;
++
++    LorieBuffer_sendRawAHardwareBufferHandleToUnixSocket(desc->buffer, sv[0]);
++    shutdown(sv[0], SHUT_WR);
++
++    for (;;) {
++        uint8_t data[4096];
++        union { uint8_t buf[CMSG_SPACE(32 * sizeof(int))]; struct cmsghdr align; } control;
++        struct iovec iov = { .iov_base = data, .iov_len = sizeof(data) };
++        struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = control.buf, .msg_controllen = sizeof(control.buf) };
++        ssize_t n = recvmsg(sv[1], &msg, 0);
++        if (n <= 0)
++            break;
++
++        for (cmsg = CMSG_FIRSTHDR(&msg); cmsg; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
++            int *cfds, ncfds, i;
++            if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS)
++                continue;
++
++            cfds = (int *) CMSG_DATA(cmsg);
++            ncfds = (int) ((cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int));
++            for (i = 0; i < ncfds; i++) {
++                char path[32], target[256];
++                ssize_t len;
++                if (fd >= 0) {
++                    close(cfds[i]);
++                    continue;
++                }
++
++                snprintf(path, sizeof(path), "/proc/self/fd/%d", cfds[i]);
++                len = readlink(path, target, sizeof(target) - 1);
++                if (len > 0) {
++                    target[len] = '\0';
++                    if (strstr(target, "dmabuf") || strstr(target, "dma_heap") || strstr(target, "/dev/dma")) {
++                        fd = cfds[i];
++                        continue;
++                    }
++                }
++                close(cfds[i]);
++            }
++        }
++    }
++    close(sv[0]);
++    close(sv[1]);
++
++    if (fd < 0)
++        return 0;
++
++    fds[0] = fd;
++    strides[0] = desc->stride * 4;
++    offsets[0] = 0;
++    *modifier = DRM_FORMAT_MOD_LINEAR;
++    return 1;
++}
++
++static uint64_t lorieSupportedModifiers[] = {
++    1255, /* AHardwareBuffer BGRA socket transport */
++    1257, /* AHardwareBuffer RGBA socket transport */
++    DRM_FORMAT_MOD_LINEAR,
++};
++
+ static int lorieGetModifiers(__unused ScreenPtr screen, uint32_t format, uint32_t *num_modifiers, uint64_t **modifiers) {
+     *num_modifiers = 0;
+     *modifiers = NULL;
+     if (format != DRM_FORMAT_ARGB8888 && format != DRM_FORMAT_XRGB8888)
+         return TRUE;
+ 
+-    if (!(*modifiers = calloc(1, sizeof(**modifiers))))
++    const uint32_t count = sizeof(lorieSupportedModifiers) / sizeof(lorieSupportedModifiers[0]);
++    if (!(*modifiers = calloc(count, sizeof(**modifiers))))
+         return FALSE;
++    memcpy(*modifiers, lorieSupportedModifiers, sizeof(lorieSupportedModifiers));
++    *num_modifiers = count;
++    return TRUE;
++}
+ 
+-    **modifiers = DRM_FORMAT_MOD_LINEAR;
+-    *num_modifiers = 1;
++static int lorieGetDrawableModifiers(unused DrawablePtr draw, uint32_t format,
++                                     uint32_t *num_modifiers, uint64_t **modifiers) {
++    *num_modifiers = 0;
++    *modifiers = NULL;
++    if (format != DRM_FORMAT_ARGB8888 && format != DRM_FORMAT_XRGB8888)
++        return TRUE;
++
++    const uint32_t count = sizeof(lorieSupportedModifiers) / sizeof(lorieSupportedModifiers[0]);
++    if (!(*modifiers = calloc(count, sizeof(**modifiers))))
++        return FALSE;
++    memcpy(*modifiers, lorieSupportedModifiers, sizeof(lorieSupportedModifiers));
++    *num_modifiers = count;
+     return TRUE;
+ }
+ 
+ static dri3_screen_info_rec lorieDri3Info = {
+         .version = 2,
+-        .fds_from_pixmap = FalseNoop,
++        .fds_from_pixmap = lorieFdsFromPixmap,
+         .pixmap_from_fds = loriePixmapFromFds,
+         .get_formats = lorieGetFormats,
+         .get_modifiers = lorieGetModifiers,
+-        .get_drawable_modifiers = FalseNoop
++        .get_drawable_modifiers = lorieGetDrawableModifiers
+ };
+ 
+ static GLboolean drawableSwapBuffers(unused ClientPtr client, unused __GLXdrawable * drawable) { return TRUE; }
