@@ -1,0 +1,192 @@
+uDroid: sample AHB buffers through external textures and trace draw/fence/swap latency
+
+diff --git a/lorie/src/main/cpp/lorie/renderer.cpp b/lorie/src/main/cpp/lorie/renderer.cpp
+index 3c87795..60043b6 100644
+--- a/lorie/src/main/cpp/lorie/renderer.cpp
++++ b/lorie/src/main/cpp/lorie/renderer.cpp
+@@ -21,6 +21,7 @@
+ #include <GLES2/gl2ext.h>
+ #include <android/native_window_jni.h>
+ #include <android/log.h>
++#include <android/trace.h>
+ #include <media/NdkImageReader.h>
+ #include <cmath>
+ #include <cstring>
+@@ -37,6 +38,18 @@ __attribute__((weak)) EGLClientBuffer eglGetNativeClientBufferANDROID(const stru
+ #define log(...) __android_log_print(ANDROID_LOG_DEBUG, "gles-renderer", __VA_ARGS__)
+ #define loge(...) __android_log_print(ANDROID_LOG_ERROR, "gles-renderer", __VA_ARGS__)
+ 
++static inline bool traceBegin(const char *name) {
++    bool enabled = ATrace_isEnabled();
++    if (enabled)
++        ATrace_beginSection(name);
++    return enabled;
++}
++
++static inline void traceEnd(bool enabled) {
++    if (enabled)
++        ATrace_endSection();
++}
++
+ static constexpr EGLTimeKHR FENCE_TIMEOUT_NANOS = 100000000;
+ 
+ static void waitForFence(EGLDisplay egl_display, EGLSync fence, EGLint flags) {
+@@ -129,6 +142,18 @@ static const char vertexShaderSrc[] =
+ static const char fragmentShaderSrc[] = FRAGMENT_SHADER();
+ static const char fragmentShaderBgraSrc[] = FRAGMENT_SHADER(".bgra");
+ 
++#define EXTERNAL_FRAGMENT_SHADER(texture) \
++    "#extension GL_OES_EGL_image_external : require\n" \
++    "precision mediump float;\n" \
++    "varying vec2 outTexCoords;\n" \
++    "uniform samplerExternalOES texture;\n" \
++    "void main(void) {\n" \
++    "   gl_FragColor = texture2D(texture, outTexCoords)" texture ";\n" \
++    "}\n"
++
++static const char externalFragmentShaderSrc[] = EXTERNAL_FRAGMENT_SHADER();
++static const char externalFragmentShaderBgraSrc[] = EXTERNAL_FRAGMENT_SHADER(".bgra");
++
+ void Renderer::bindTexture(GLuint id) const {
+     glBindTexture(GL_TEXTURE_2D, id);
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filtering);
+@@ -286,12 +311,29 @@ bool Renderer::initGl() {
+     if (!g_texture_program_bgra)
+         log("Xlorie: GLESv2: Unable to create bgra shader program.\n");
+ 
++    const char *extensions = (const char *) glGetString(GL_EXTENSIONS);
++    if (extensions && strstr(extensions, "GL_OES_EGL_image_external")) {
++        g_external_texture_program = createProgram(vertexShaderSrc, externalFragmentShaderSrc);
++        g_external_texture_program_bgra = createProgram(vertexShaderSrc, externalFragmentShaderBgraSrc);
++        if (!g_external_texture_program || !g_external_texture_program_bgra)
++            log("Xlorie: GLESv2: Unable to create external texture shader programs.\n");
++    }
++
+     gv_pos = (GLuint) glGetAttribLocation(g_texture_program, "position");
+     gv_coords = (GLuint) glGetAttribLocation(g_texture_program, "texCoords");
+ 
+     gv_pos_bgra = (GLuint) glGetAttribLocation(g_texture_program_bgra, "position");
+     gv_coords_bgra = (GLuint) glGetAttribLocation(g_texture_program_bgra, "texCoords");
+ 
++    if (g_external_texture_program) {
++        gv_external_pos = (GLuint) glGetAttribLocation(g_external_texture_program, "position");
++        gv_external_coords = (GLuint) glGetAttribLocation(g_external_texture_program, "texCoords");
++    }
++    if (g_external_texture_program_bgra) {
++        gv_external_pos_bgra = (GLuint) glGetAttribLocation(g_external_texture_program_bgra, "position");
++        gv_external_coords_bgra = (GLuint) glGetAttribLocation(g_external_texture_program_bgra, "texCoords");
++    }
++
+     glActiveTexture(GL_TEXTURE0);
+     glGenTextures(1, &cursorTexture);
+     glGenFramebuffers(1, &cursorFbo);
+@@ -744,7 +786,7 @@ bool Renderer::drawCursorImage(int w, int h) {
+         glClear(GL_COLOR_BUFFER_BIT);
+         if (w && h) {
+             glViewport(0, 0, w, h);
+-            drawRegion(cursorTexture, -1.f, 1.f, 1.f, -1.f, 0.f, 0.f, 1.f, 1.f, false);
++            drawRegion(cursorTexture, -1.f, 1.f, 1.f, -1.f, 0.f, 0.f, 1.f, 1.f, false, false);
+         }
+         waitForFence(egl_display, eglCreateSyncKHR(egl_display, EGL_SYNC_FENCE_KHR, nullptr), EGL_SYNC_FLUSH_COMMANDS_BIT_KHR);
+         if (cursorControl)
+@@ -954,12 +996,16 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
+                    sourceLeft, sourceTop, logicalSourceWidth, logicalSourceHeight);
+ 
+     // We should signal X server to not use root window while we actively copy it
++    bool frameTrace = traceBegin("uDroid/Lorie draw");
+     lockServerState(this);
+     if (drawRequested)
+         lorieSyncRootForGpu(desc->id);
+     drawRequested = FALSE;
+ 
+-    LorieBuffer_bindTexture(buffer);
++    bool external = g_external_texture_program && g_external_texture_program_bgra &&
++                    LorieBuffer_bindExternalTexture(buffer);
++    if (!external)
++        LorieBuffer_bindTexture(buffer);
+     if (desc->type == LORIEBUFFER_FD) {
+         if (LorieBuffer_needsUpload(buffer))
+             uploadDamagedRows(buffer);
+@@ -972,20 +1018,24 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
+                sourceLeft / (float) desc->width * xfactor, sourceTop / (float) desc->height * yfactor,
+                (sourceLeft + sourceWidth) / (float) desc->width * xfactor,
+                (sourceTop + sourceHeight) / (float) desc->height * yfactor,
+-               LorieBuffer_isRgba(buffer));
++               LorieBuffer_isRgba(buffer), external);
+     // glTexSubImage2D reads the pixels before it returns, so an fd-backed root is free for the X server
+     // right after the upload and there is nothing to wait for. Other buffers are read by the GPU directly.
+     fence = LorieBuffer_needsUpload(buffer) ?EGL_NO_SYNC_KHR :eglCreateSyncKHR(egl_display, EGL_SYNC_FENCE_KHR, nullptr);
+     glFlush();
+ 
+     // Wait until root window drawing is finished before giving control back to X server
++    bool rootFenceTrace = traceBegin("uDroid/Lorie root fence wait");
+     if (fence != EGL_NO_SYNC_KHR)
+         waitForFence(egl_display, fence, 0);
++    traceEnd(rootFenceTrace);
+     waitForNextFrame = true;
+     pthread_mutex_unlock(&lock);
+ 
++    bool swapTrace = traceBegin("uDroid/Lorie eglSwapBuffers");
+     if (eglSwapBuffers(egl_display, sfc) != EGL_TRUE)
+         printEglError("Failed to swap buffers", __LINE__);
++    traceEnd(swapTrace);
+ 
+     // Perform a little drawing operation to make sure the next buffer is ready on the next invocation of drawing
+     glEnable(GL_SCISSOR_TEST);
+@@ -994,7 +1044,9 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
+     glClear(GL_COLOR_BUFFER_BIT);
+     glDisable(GL_SCISSOR_TEST);
+     fence = eglCreateSyncKHR(egl_display, EGL_SYNC_FENCE_KHR, nullptr);
++    bool postSwapFenceTrace = traceBegin("uDroid/Lorie post-swap fence wait");
+     waitForFence(egl_display, fence, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR);
++    traceEnd(postSwapFenceTrace);
+ 
+     if (surfaceW != drawnSurfaceW || surfaceH != drawnSurfaceH
+             || surfaceW != ANativeWindow_getWidth(win) || surfaceH != ANativeWindow_getHeight(win))
+@@ -1004,6 +1056,7 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
+ 
+     updateCursor();
+     renderedFrames++;
++    traceEnd(frameTrace);
+ }
+ 
+ void Renderer::uploadDamagedRows(LorieBuffer* buffer) {
+@@ -1166,7 +1219,7 @@ static GLuint createProgram(const char* p_vertex_source, const char* p_fragment_
+     return 0;
+ }
+ 
+-void Renderer::drawRegion(GLuint id, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, uint8_t flip) {
++void Renderer::drawRegion(GLuint id, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, uint8_t flip, bool external) {
+     float coords[16] = {
+         x0, -y0, u0, v0,
+         x1, -y0, u1, v0,
+@@ -1174,15 +1227,24 @@ void Renderer::drawRegion(GLuint id, float x0, float y0, float x1, float y1, flo
+         x1, -y1, u1, v1,
+     };
+ 
+-    GLuint p = flip ? gv_pos_bgra : gv_pos, c = flip ? gv_coords_bgra : gv_coords;
++    GLuint program = external
++        ? (flip ? g_external_texture_program_bgra : g_external_texture_program)
++        : (flip ? g_texture_program_bgra : g_texture_program);
++    GLuint p = external
++        ? (flip ? gv_external_pos_bgra : gv_external_pos)
++        : (flip ? gv_pos_bgra : gv_pos);
++    GLuint c = external
++        ? (flip ? gv_external_coords_bgra : gv_external_coords)
++        : (flip ? gv_coords_bgra : gv_coords);
++    GLenum target = external ? GL_TEXTURE_EXTERNAL_OES : GL_TEXTURE_2D;
+ 
+     glActiveTexture(GL_TEXTURE0);
+-    glUseProgram(flip ? g_texture_program_bgra : g_texture_program);
++    glUseProgram(program);
+     if (id)
+-        glBindTexture(GL_TEXTURE_2D, id);
++        glBindTexture(target, id);
+ 
+-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filtering);
+-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filtering);
++    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, filtering);
++    glTexParameteri(target, GL_TEXTURE_MAG_FILTER, filtering);
+     glVertexAttribPointer(p, 2, GL_FLOAT, GL_FALSE, 16, coords);
+     glVertexAttribPointer(c, 2, GL_FLOAT, GL_FALSE, 16, &coords[2]);
+     glEnableVertexAttribArray(p);

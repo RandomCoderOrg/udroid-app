@@ -8,6 +8,10 @@
     public void resetIme();
     public void setClipboardText(java.lang.String);
     public void requestClipboard();
+    private void clientConnectedStateChanged();
+    private void serverHeartbeat(long);
+    private void setRendererViewport(int,int,int,int,float,float,float,float);
+    private void onSyncReply(int);
 }
 
 -keep class org.randomcoder.udroid.x11.X11NativeBridge {

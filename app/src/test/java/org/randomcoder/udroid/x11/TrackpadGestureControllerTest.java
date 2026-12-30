@@ -202,6 +202,10 @@ public final class TrackpadGestureControllerTest {
         }
 
         @Override
+        public void sendLockKeysState(int state) {
+        }
+
+        @Override
         public void sendTouchEvent(int action, int pointerId, int x, int y) {
         }
 

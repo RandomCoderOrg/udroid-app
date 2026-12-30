@@ -28,7 +28,7 @@
         android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.Udroid"
-        tools:replace="android:icon,android:roundIcon,android:theme">
+        tools:replace="android:name,android:icon,android:roundIcon,android:theme">
 
         <profileable
             android:shell="true"
@@ -61,6 +61,9 @@
             tools:node="remove" />
         <receiver
             android:name="com.termux.x11.LoriePreferences$Receiver"
+            tools:node="remove" />
+        <receiver
+            android:name="com.termux.x11.LorieApp$Receiver"
             tools:node="remove" />
 
         <service

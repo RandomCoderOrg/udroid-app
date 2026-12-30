@@ -219,11 +219,17 @@ fun DesktopPage(
                     factory = { context ->
                         X11DesktopHostView(context).also {
                             it.displayView.applySettings(settings)
+                            it.displayView.setSurfaceConsumer { surface ->
+                                service?.updateX11Surface(surface)
+                            }
                             displayView = it.displayView
                         }
                     },
                     update = {
                         it.displayView.applySettings(settings)
+                        it.displayView.setSurfaceConsumer { surface ->
+                            service?.updateX11Surface(surface)
+                        }
                         it.onDisplayKeysMoved = { moved ->
                             updateSettings(settings.copy(displayKeys = moved))
                         }

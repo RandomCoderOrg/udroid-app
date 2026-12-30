@@ -177,6 +177,10 @@ public final class StatefulX11InputSinkTest {
         }
 
         @Override
+        public void sendLockKeysState(int state) {
+        }
+
+        @Override
         public void sendTouchEvent(int action, int pointerId, int x, int y) {
             events.add("touch " + action + " " + pointerId + " " + x + " " + y);
         }

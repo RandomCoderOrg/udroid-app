@@ -13,10 +13,10 @@ The first generic graphics backend is the unmodified Android GLES presenter.
 Device-specific acceleration, including the Tensor G1 Panfrost profile, is an
 optional layer above the same X11 session contract.
 
-The initial upstream baseline is Termux:X11 commit
-`0cb0203c283bfafbad380b90444296aa42af058d`. This revision split the project
-into a reusable `:lorie` library and a thin `:lorie-app` wrapper. uDroid will
-track the upstream source and carry a small, auditable integration patch set.
+The initial upstream baseline is Termux:X11 `v1.03.06`
+(`13d796df32cb83b35921b6263f724ced82d7a03c`). This revision keeps the reusable
+`:lorie` library and thin `:lorie-app` wrapper, and the uDroid integration
+patch set is reduced to three files under `patches/termux-x11`.
 
 Embedding GPLv3 Termux:X11 code changes the distribution obligations of the
 combined APK. The source import checkpoint must update the root license and
@@ -30,16 +30,16 @@ inside uDroid with NDK `28.2.13676358` for `arm64-v8a`, `armeabi-v7a`, and
 Activity, preferences Activity, receiver, and key-interceptor service, leaving
 uDroid as the sole application and lifecycle owner.
 
-The supervised server process now starts the native X server directly through
-a small uDroid JNI entrypoint. It does not use the old shell loader, hidden
-Android APIs, broadcasts, a TCP listener, or a separate Termux:X11
-installation.
+The supervised server process starts the native X server and renderer through
+a small uDroid JNI entrypoint. It does not use the shell loader, hidden Android
+APIs, broadcasts, a TCP listener, or a separate Termux:X11 installation.
 
-The renderer channel is now transported as a `ParcelFileDescriptor` over the
-same private Binder contract. uDroid owns a minimal display `SurfaceView`
-instead of embedding Termux:X11's Activity, preferences, navigation, or
-broadcast lifecycle. Closing the Desktop page detaches that view while the
-supervised X server and PRoot guest continue running.
+The display channel is transported as a `ParcelFileDescriptor` over the same
+private Binder contract, while Surface changes are delivered to the server
+process through a versioned Binder message. uDroid owns a minimal display
+`SurfaceView` instead of embedding Termux:X11's Activity, preferences,
+navigation, or broadcast lifecycle. Closing the Desktop page detaches that view
+while the supervised X server and PRoot guest continue running.
 
 ## Runtime ownership
 
