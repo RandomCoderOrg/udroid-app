@@ -15,7 +15,9 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -68,6 +70,14 @@ public final class X11DisplayView extends SurfaceView
     private int viewportHeight;
     private int guestWidth;
     private int guestHeight;
+    private int shownX;
+    private int shownY;
+    private int shownWidth;
+    private int shownHeight;
+    private float shownSourceLeft;
+    private float shownSourceTop;
+    private float shownSourceWidth;
+    private float shownSourceHeight;
     private X11Settings settings = new X11Settings();
 
     public X11DisplayView(Context context) {
@@ -197,8 +207,9 @@ public final class X11DisplayView extends SurfaceView
     }
 
     public void setSurfaceConsumer(Consumer<Surface> consumer) {
+        boolean firstConsumer = surfaceConsumer == null;
         surfaceConsumer = consumer;
-        if (rendererAttached && surfaceConsumer != null) {
+        if (firstConsumer && rendererAttached && surfaceConsumer != null) {
             Surface surface = surfaceAvailable && getHolder().getSurface().isValid()
                     ? getHolder().getSurface() : null;
             surfaceConsumer.accept(surface);
@@ -286,6 +297,14 @@ public final class X11DisplayView extends SurfaceView
         viewportHeight = viewport.getHeight();
         guestWidth = viewport.getGuestWidth();
         guestHeight = viewport.getGuestHeight();
+        shownX = viewportLeft;
+        shownY = viewportTop;
+        shownWidth = viewportWidth;
+        shownHeight = viewportHeight;
+        shownSourceLeft = 0f;
+        shownSourceTop = 0f;
+        shownSourceWidth = guestWidth;
+        shownSourceHeight = guestHeight;
         int refreshRate = getDisplay() == null ? 60 : Math.round(getDisplay().getRefreshRate());
         setViewport(
                 nativeContext,
@@ -770,7 +789,40 @@ public final class X11DisplayView extends SurfaceView
             float sourceTop,
             float sourceWidth,
             float sourceHeight
-    ) {}
+    ) {
+        shownX = x;
+        shownY = y;
+        shownWidth = width;
+        shownHeight = height;
+        shownSourceLeft = sourceLeft;
+        shownSourceTop = sourceTop;
+        shownSourceWidth = sourceWidth;
+        shownSourceHeight = sourceHeight;
+    }
+
+    public boolean updateCursorOverlay(View cursorView, int[] cursorState) {
+        if (nativeContext == 0 || shownSourceWidth <= 0f || shownSourceHeight <= 0f ||
+                !getCursorState(nativeContext, cursorState)) {
+            return false;
+        }
+        float scaleX = shownWidth / shownSourceWidth;
+        float scaleY = shownHeight / shownSourceHeight;
+        int width = Math.max(32, (Math.round(cursorState[4] * scaleX) + 31) / 32 * 32);
+        int height = Math.max(32, (Math.round(cursorState[5] * scaleY) + 31) / 32 * 32);
+        ViewGroup.LayoutParams params = cursorView.getLayoutParams();
+        if (params.width != width || params.height != height) {
+            params.width = width;
+            params.height = height;
+            cursorView.setLayoutParams(params);
+        }
+        cursorView.setTranslationX(
+                Math.round(shownX + (cursorState[0] - cursorState[2] - shownSourceLeft) * scaleX)
+        );
+        cursorView.setTranslationY(
+                Math.round(shownY + (cursorState[1] - cursorState[3] - shownSourceTop) * scaleY)
+        );
+        return true;
+    }
 
     @SuppressWarnings("unused")
     private void onSyncReply(int serial) {}
@@ -875,6 +927,8 @@ public final class X11DisplayView extends SurfaceView
     }
 
     private static native void sendLockKeysState(long ptr, int state);
+
+    private static native boolean getCursorState(long ptr, int[] state);
 
     @Override
     public void sendStylusEvent(

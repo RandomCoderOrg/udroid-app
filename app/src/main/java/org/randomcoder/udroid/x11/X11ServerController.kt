@@ -142,14 +142,30 @@ class X11ServerController(
     }
 
     fun updateSurface(surface: android.view.Surface?) {
+        sendSurfaceMessage(X11ServerProtocol.MESSAGE_SURFACE, X11ServerProtocol.KEY_SURFACE, surface)
+    }
+
+    fun updateCursorSurface(surface: android.view.Surface?) {
+        sendSurfaceMessage(
+            X11ServerProtocol.MESSAGE_CURSOR_SURFACE,
+            X11ServerProtocol.KEY_CURSOR_SURFACE,
+            surface,
+        )
+    }
+
+    private fun sendSurfaceMessage(
+        what: Int,
+        key: String,
+        surface: android.view.Surface?,
+    ) {
         val target = server ?: return
         runCatching {
             target.send(
-                Message.obtain(null, X11ServerProtocol.MESSAGE_SURFACE).apply {
+                Message.obtain(null, what).apply {
                     arg1 = X11ServerProtocol.VERSION
                     data =
                         Bundle().apply {
-                            putParcelable(X11ServerProtocol.KEY_SURFACE, surface)
+                            putParcelable(key, surface)
                         }
                 },
             )

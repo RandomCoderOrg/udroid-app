@@ -41,6 +41,7 @@ required_symbols=(
     "org.randomcoder.udroid.x11.X11DisplayView boolean sendKeyEvent(long,int,int,boolean)"
     "org.randomcoder.udroid.x11.X11DisplayView void sendTextEvent(long,byte[])"
     "org.randomcoder.udroid.x11.X11DisplayView void sendLockKeysState(long,int)"
+    "org.randomcoder.udroid.x11.X11DisplayView boolean getCursorState(long,int[])"
     "org.randomcoder.udroid.x11.X11DisplayView void resetIme()"
     "org.randomcoder.udroid.x11.X11DisplayView void clientConnectedStateChanged()"
     "org.randomcoder.udroid.x11.X11DisplayView void serverHeartbeat(long)"
@@ -51,6 +52,7 @@ required_symbols=(
     "org.randomcoder.udroid.x11.X11NativeBridge boolean start(java.lang.String[])"
     "org.randomcoder.udroid.x11.X11NativeBridge android.os.ParcelFileDescriptor getXConnection()"
     "org.randomcoder.udroid.x11.X11NativeBridge void windowChanged(android.view.Surface)"
+    "org.randomcoder.udroid.x11.X11NativeBridge void cursorWindowChanged(android.view.Surface)"
 )
 
 missing=0

@@ -23,7 +23,7 @@ upstream v1.03.06:
 
 | Patch | Purpose |
 | --- | --- |
-| `0001-udroid-embedding-and-input.patch` | Registers uDroid JNI entry points on `X11NativeBridge`/`X11DisplayView`, starts the X server without Termux's Java host or TCP knock listener, forwards surfaces to the server process, and batches multi-contact touch frames into one ordered event. |
+| `0001-udroid-embedding-and-input.patch` | Registers uDroid JNI entry points on `X11NativeBridge`/`X11DisplayView`, starts the X server without Termux's Java host or TCP knock listener, forwards picture and cursor surfaces to the server process, and batches multi-contact touch frames into one ordered event. |
 | `0002-udroid-buffer-transport.patch` | Synchronizes DMA-BUF CPU reads/writes (`DMA_BUF_IOCTL_SYNC`) for GL upload and EXA access, exposes the external-OES sampling texture, publishes `_UDROID_X11_BUFFER_TRANSPORT` and DRI3 modifiers, bounds the AHB socket handshake, and implements standard DRI3 pixmap export. |
 | `0003-udroid-renderer.patch` | Adds external-OES sampling programs to the C++ renderer and ATrace slices around draw, fence, and swap. |
 

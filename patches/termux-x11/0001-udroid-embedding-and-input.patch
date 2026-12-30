@@ -1,7 +1,7 @@
 uDroid: embed the X server and client through uDroid JNI names and batch touch frames
 
 diff --git a/lorie/src/main/cpp/lorie/activity/activity.cpp b/lorie/src/main/cpp/lorie/activity/activity.cpp
-index 228dddf..78f0c4b 100644
+index 228dddf..20692db 100644
 --- a/lorie/src/main/cpp/lorie/activity/activity.cpp
 +++ b/lorie/src/main/cpp/lorie/activity/activity.cpp
 @@ -375,6 +375,46 @@ static void sendTextEvent(JNIEnv *env, __unused jobject thiz, jlong ptr, jbyteAr
@@ -59,7 +59,7 @@ index 228dddf..78f0c4b 100644
 +            "nativeInit", "nativeDestroy", "setViewport", "setFiltering",
 +            "connect", "connected", "sendWindowChange", "sendMouseEvent",
 +            "sendTouchEvent", "sendTouchFrame", "sendKeyEvent", "sendTextEvent",
-+            "sendLockKeysState",
++            "sendLockKeysState", "getCursorState",
 +    };
 +    JNINativeMethod udroidMethods[sizeof(udroidNames) / sizeof(udroidNames[0])] = {};
 +    size_t udroidCount = 0;
@@ -92,7 +92,7 @@ index 228dddf..78f0c4b 100644
      return JNI_VERSION_1_6;
  }
 diff --git a/lorie/src/main/cpp/lorie/cmdentrypoint.cpp b/lorie/src/main/cpp/lorie/cmdentrypoint.cpp
-index ced5af9..f08867c 100644
+index ced5af9..6b3caec 100644
 --- a/lorie/src/main/cpp/lorie/cmdentrypoint.cpp
 +++ b/lorie/src/main/cpp/lorie/cmdentrypoint.cpp
 @@ -63,6 +63,12 @@ static const lorieServerHost javaHost = {
@@ -230,7 +230,7 @@ index ced5af9..f08867c 100644
      struct sockaddr_in address = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr = { .s_addr = INADDR_ANY } };
      int fd, reuse = 1;
  
-@@ -731,6 +790,31 @@ void lorieListenForKnocks(int port, const char *tag) {
+@@ -731,6 +790,36 @@ void lorieListenForKnocks(int port, const char *tag) {
      host->sendBroadcastDelayed();
  }
  
@@ -259,10 +259,15 @@ index ced5af9..f08867c 100644
 +    lorieWindowChanged(window);
 +}
 +
++static void udroidCursorWindowChanged(JNIEnv *env, __unused jclass cls, jobject surface) {
++    ANativeWindow* window = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
++    lorieCursorWindowChanged(window);
++}
++
  void registerCmdEntryPointNatives(JNIEnv *env) {
      static JNINativeMethod methods[] = {
              {"start", "([Ljava/lang/String;)Z", (void *) &start},
-@@ -743,6 +827,18 @@ void registerCmdEntryPointNatives(JNIEnv *env) {
+@@ -743,6 +832,19 @@ void registerCmdEntryPointNatives(JNIEnv *env) {
      };
      jclass cls = env->FindClass("com/termux/x11/CmdEntryPoint");
      env->RegisterNatives(cls, methods, sizeof(methods)/sizeof(methods[0]));
@@ -273,6 +278,7 @@ index ced5af9..f08867c 100644
 +                {"start", "([Ljava/lang/String;)Z", (void *) &udroidStart},
 +                {"getXConnection", "()Landroid/os/ParcelFileDescriptor;", (void *) &udroidGetXConnection},
 +                {"windowChanged", "(Landroid/view/Surface;)V", (void *) &udroidWindowChanged},
++                {"cursorWindowChanged", "(Landroid/view/Surface;)V", (void *) &udroidCursorWindowChanged},
 +        };
 +        env->RegisterNatives(bridge, bridgeMethods, sizeof(bridgeMethods)/sizeof(bridgeMethods[0]));
 +    } else {

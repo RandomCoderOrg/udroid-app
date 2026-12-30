@@ -15,4 +15,5 @@ final class X11NativeBridge {
     static native boolean start(String[] arguments);
     static native ParcelFileDescriptor getXConnection();
     static native void windowChanged(Surface surface);
+    static native void cursorWindowChanged(Surface surface);
 }

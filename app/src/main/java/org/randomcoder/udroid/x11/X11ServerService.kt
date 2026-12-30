@@ -30,6 +30,7 @@ class X11ServerService : Service() {
                 X11ServerProtocol.MESSAGE_STOP -> handleStop(message)
                 X11ServerProtocol.MESSAGE_GET_RENDERER -> handleRendererRequest(message)
                 X11ServerProtocol.MESSAGE_SURFACE -> handleSurface(message)
+                X11ServerProtocol.MESSAGE_CURSOR_SURFACE -> handleCursorSurface(message)
                 else -> return@Handler false
             }
             true
@@ -203,6 +204,17 @@ class X11ServerService : Service() {
         val surface = message.data.getParcelable<android.view.Surface>(X11ServerProtocol.KEY_SURFACE)
         runCatching { X11NativeBridge.windowChanged(surface) }
             .onFailure { error -> Log.e(TAG, "Could not update X11 window surface", error) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun handleCursorSurface(message: Message) {
+        if (!startAccepted.get()) return
+        val surface =
+            message.data.getParcelable<android.view.Surface>(
+                X11ServerProtocol.KEY_CURSOR_SURFACE,
+            )
+        runCatching { X11NativeBridge.cursorWindowChanged(surface) }
+            .onFailure { error -> Log.e(TAG, "Could not update X11 cursor surface", error) }
     }
 
     private fun handleRendererRequest(message: Message) {

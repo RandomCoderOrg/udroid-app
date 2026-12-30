@@ -9,6 +9,7 @@ internal object X11ServerProtocol {
     const val MESSAGE_GET_RENDERER = 4
     const val MESSAGE_RENDERER = 5
     const val MESSAGE_SURFACE = 6
+    const val MESSAGE_CURSOR_SURFACE = 7
 
     const val KEY_RUNTIME_DIRECTORY = "runtime-directory"
     const val KEY_XKB_ROOT = "xkb-root"
@@ -20,6 +21,7 @@ internal object X11ServerProtocol {
     const val KEY_PID = "pid"
     const val KEY_RENDERER_FD = "renderer-fd"
     const val KEY_SURFACE = "surface"
+    const val KEY_CURSOR_SURFACE = "cursor-surface"
 
     const val STATE_STARTING = "starting"
     const val STATE_READY = "ready"
