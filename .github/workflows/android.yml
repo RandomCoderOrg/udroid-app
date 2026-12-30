@@ -322,8 +322,13 @@ jobs:
             echo "libXlorie.so should be provided by the runtime pack" >&2
             exit 1
           fi
-          if grep -E '^assets/runtime/' <<<"${listing}" | grep -q .; then
-            echo "APK still embeds assets/runtime payloads" >&2
+          unexpected_runtime_assets="$(
+            grep -E '^assets/runtime/' <<<"${listing}" |
+              grep -vE '^assets/runtime/arm64-v8a/chroot-ng/(LICENSE|NOTICE)$' || true
+          )"
+          if [[ -n "${unexpected_runtime_assets}" ]]; then
+            echo "APK still embeds assets/runtime payloads:" >&2
+            echo "${unexpected_runtime_assets}" >&2
             exit 1
           fi
 
