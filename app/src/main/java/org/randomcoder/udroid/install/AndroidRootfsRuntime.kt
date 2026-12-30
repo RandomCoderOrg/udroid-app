@@ -9,6 +9,7 @@ import org.randomcoder.udroid.runtime.ProotMountProfile
 import org.randomcoder.udroid.runtime.ProotMountResolver
 import org.randomcoder.udroid.runtime.ProotPathContract
 import org.randomcoder.udroid.runtime.ResolvedProotMount
+import org.randomcoder.udroid.runtime.RuntimePackStore
 import org.randomcoder.udroid.runtime.addAndroidProotBindMounts
 import org.randomcoder.udroid.runtime.addProotBindMounts
 import org.tukaani.xz.XZInputStream
@@ -75,7 +76,7 @@ object ProotRuntimeInstaller {
         if (destination.isFile && destination.canExecute()) return
         val staging = File(destination.parentFile, "${destination.name}.staging")
         staging.delete()
-        context.assets.open(assetPath).use { input ->
+        RuntimePackStore.open(context, assetPath).use { input ->
             FileOutputStream(staging).use { output ->
                 input.copyTo(output)
                 output.fd.sync()

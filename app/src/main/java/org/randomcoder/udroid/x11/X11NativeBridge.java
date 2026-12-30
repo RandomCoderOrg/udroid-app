@@ -1,13 +1,15 @@
 package org.randomcoder.udroid.x11;
 
+import android.content.Context;
 import android.os.ParcelFileDescriptor;
+import org.randomcoder.udroid.runtime.NativeLibraryLoader;
 
 final class X11NativeBridge {
-    static {
-        System.loadLibrary("Xlorie");
-    }
-
     private X11NativeBridge() {}
+
+    static void ensureLoaded(Context context) {
+        NativeLibraryLoader.INSTANCE.load(context, "Xlorie");
+    }
 
     static native boolean start(String[] arguments);
     static native ParcelFileDescriptor getXConnection();

@@ -189,6 +189,7 @@ public final class X11DisplayView extends SurfaceView
                 X11DisplayView.this.surfaceChanged(null);
             }
         });
+        org.randomcoder.udroid.runtime.NativeLibraryLoader.INSTANCE.load(this.getContext(), "Xlorie");
         nativeInit();
     }
 
@@ -779,7 +780,4 @@ public final class X11DisplayView extends SurfaceView
         sendMouseEvent(x, y, BUTTON_UNDEFINED, false, false);
     }
 
-    static {
-        System.loadLibrary("Xlorie");
-    }
 }

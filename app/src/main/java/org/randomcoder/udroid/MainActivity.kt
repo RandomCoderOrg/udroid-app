@@ -70,9 +70,14 @@ import org.randomcoder.udroid.runtime.RuntimePhase
 import org.randomcoder.udroid.runtime.RuntimeSnapshot
 import org.randomcoder.udroid.runtime.RuntimeSupervisorService
 import org.randomcoder.udroid.runtime.RootfsStorageUsage
+import org.randomcoder.udroid.runtime.RuntimeBootstrapManager
+import org.randomcoder.udroid.runtime.RuntimeBootstrapPhase
+import org.randomcoder.udroid.runtime.RuntimeBootstrapService
+import org.randomcoder.udroid.runtime.RuntimeBootstrapState
 import org.randomcoder.udroid.runtime.TerminalProfileStore
 import org.randomcoder.udroid.runtime.TerminalProfiles
 import org.randomcoder.udroid.runtime.VirglServerMode
+import org.randomcoder.udroid.ui.RuntimeBootstrapPage
 import org.randomcoder.udroid.ui.StopSessionsDialog
 import org.randomcoder.udroid.ui.UdroidApp
 import org.randomcoder.udroid.ui.UdroidCanvas
@@ -139,6 +144,13 @@ class MainActivity : ComponentActivity() {
     private var showInstallTerminal by mutableStateOf(false)
     private var runtimeService by mutableStateOf<RuntimeSupervisorService?>(null)
     private var runtimeServiceBound = false
+    private var runtimeBootstrapState by
+        mutableStateOf(
+            RuntimeBootstrapState(
+                phase = RuntimeBootstrapPhase.IDLE,
+                message = "Checking Linux runtime…",
+            ),
+        )
     private val desktopConfigurationStore by lazy { DesktopConfigurationStore(this) }
     private val audioConfigurationStore by lazy { AudioConfigurationStore(this) }
     private val ociHubTagRepository by lazy { OciHubTagRepository(this) }
@@ -204,19 +216,27 @@ class MainActivity : ComponentActivity() {
                 context: Context?,
                 intent: Intent?,
             ) {
-                if (intent?.action == RuntimeSupervisorService.ACTION_TERMINAL_TABS_CHANGED) {
-                    snapshot = snapshot.copy(updatedAtEpochMs = System.currentTimeMillis())
-                } else {
-                    refreshFromDisk()
+                when (intent?.action) {
+                    RuntimeSupervisorService.ACTION_TERMINAL_TABS_CHANGED ->
+                        snapshot = snapshot.copy(updatedAtEpochMs = System.currentTimeMillis())
+                    RuntimeBootstrapService.ACTION_STATE_CHANGED -> refreshRuntimeBootstrap()
+                    else -> refreshFromDisk()
                 }
             }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        refreshRuntimeBootstrap()
         applySystemBars(UdroidDestination.DISTROS)
         setContent {
             UdroidTheme {
+                if (runtimeBootstrapState.phase != RuntimeBootstrapPhase.READY) {
+                    RuntimeBootstrapPage(
+                        state = runtimeBootstrapState,
+                        onRetry = { RuntimeBootstrapManager.retry(this@MainActivity) },
+                    )
+                } else {
                 UdroidApp(
                     destination = selectedDestination,
                     snapshot = snapshot,
@@ -337,6 +357,7 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 }
+                }
             }
         }
         refreshAll()
@@ -344,8 +365,12 @@ class MainActivity : ComponentActivity() {
         handleStopIntent(intent)
         handleUpdateIntent(intent)
         handleInstallerIntent(intent)
-        if (!handleShortcutIntent(intent)) loadLinuxApplications()
-        handleDebugCommand()
+        if (runtimeBootstrapState.phase == RuntimeBootstrapPhase.READY) {
+            if (!handleShortcutIntent(intent)) loadLinuxApplications()
+            handleDebugCommand()
+        } else {
+            loadLinuxApplications()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -354,8 +379,10 @@ class MainActivity : ComponentActivity() {
         handleStopIntent(intent)
         handleUpdateIntent(intent)
         handleInstallerIntent(intent)
-        handleShortcutIntent(intent)
-        handleDebugCommand()
+        if (runtimeBootstrapState.phase == RuntimeBootstrapPhase.READY) {
+            handleShortcutIntent(intent)
+            handleDebugCommand()
+        }
     }
 
     override fun onStart() {
@@ -368,6 +395,7 @@ class MainActivity : ComponentActivity() {
                 addAction(RuntimeSupervisorService.ACTION_TERMINAL_TABS_CHANGED)
                 addAction(InstallerService.ACTION_STATE_CHANGED)
                 addAction(AppUpdateContract.ACTION_STATE_CHANGED)
+                addAction(RuntimeBootstrapService.ACTION_STATE_CHANGED)
             },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
@@ -378,6 +406,8 @@ class MainActivity : ComponentActivity() {
                 Context.BIND_AUTO_CREATE,
             )
         refreshFromDisk()
+        refreshRuntimeBootstrap()
+        RuntimeBootstrapManager.ensureStarted(this)
     }
 
     override fun onStop() {
@@ -456,9 +486,14 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshAll() {
         refreshFromDisk()
+        refreshRuntimeBootstrap()
         lifecycleScope.launch {
             capabilities = withContext(Dispatchers.IO) { CapabilityProbe.run(this@MainActivity) }
         }
+    }
+
+    private fun refreshRuntimeBootstrap() {
+        runtimeBootstrapState = RuntimeBootstrapManager.currentState(this)
     }
 
     private fun refreshFromDisk() {

@@ -13,12 +13,12 @@ internal object SphalRuntimeInstaller {
     private val safeEntry = Regex("[A-Za-z0-9._/-]+")
 
     fun isPackaged(context: Context): Boolean =
-        runCatching { context.assets.open("$ASSET_DIRECTORY/MANIFEST.properties").close() }.isSuccess
+        runCatching { RuntimePackStore.open(context, "$ASSET_DIRECTORY/MANIFEST.properties").close() }.isSuccess
 
     fun install(context: Context): File {
         val manifest =
             Properties().apply {
-                context.assets.open("$ASSET_DIRECTORY/MANIFEST.properties").use(::load)
+                RuntimePackStore.open(context, "$ASSET_DIRECTORY/MANIFEST.properties").use(::load)
             }
         val entries = parseEntries(manifest.getProperty("entries"))
         return VerifiedRuntimeAssetInstaller.install(

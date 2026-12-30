@@ -3,6 +3,7 @@ package org.randomcoder.udroid.gfxstream
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import org.randomcoder.udroid.runtime.RuntimePackStore
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -72,7 +73,7 @@ internal object VerifiedRuntimeAssetInstaller {
                     check(parent.mkdirs() || parent.isDirectory) {
                         "Could not create the parent directory for $entry"
                     }
-                    context.assets.open("$assetRoot/$entry").use { input ->
+                    RuntimePackStore.open(context, "$assetRoot/$entry").use { input ->
                         FileOutputStream(output).use { stream ->
                             input.copyTo(stream)
                             stream.fd.sync()
@@ -90,7 +91,7 @@ internal object VerifiedRuntimeAssetInstaller {
                     }
                 }
                 File(staging, MANIFEST_ENTRY).writeText(
-                    context.assets.open("$assetRoot/$MANIFEST_ENTRY").bufferedReader().use {
+                    RuntimePackStore.open(context, "$assetRoot/$MANIFEST_ENTRY").bufferedReader().use {
                         it.readText()
                     },
                 )
@@ -168,7 +169,7 @@ internal object VerifiedRuntimeAssetInstaller {
     private fun loadManifest(
         context: Context,
         assetPath: String,
-    ): Properties = Properties().apply { context.assets.open(assetPath).use(::load) }
+    ): Properties = Properties().apply { RuntimePackStore.open(context, assetPath).use(::load) }
 
     private fun safeOutput(
         root: File,
