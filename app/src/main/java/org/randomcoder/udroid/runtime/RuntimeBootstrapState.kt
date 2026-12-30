@@ -1,6 +1,10 @@
 package org.randomcoder.udroid.runtime
 
 import android.content.Context
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import org.json.JSONArray
 import org.json.JSONObject
 
 enum class RuntimeBootstrapPhase {
@@ -20,6 +24,7 @@ data class RuntimeBootstrapState(
     val message: String = "Preparing Linux runtime",
     val error: String? = null,
     val version: String? = null,
+    val logs: List<String> = emptyList(),
 ) {
     val percentage: Int
         get() =
@@ -57,6 +62,7 @@ class RuntimeBootstrapStateStore(context: Context) {
             .put("message", state.message)
             .put("error", state.error ?: JSONObject.NULL)
             .put("version", state.version ?: JSONObject.NULL)
+            .put("logs", JSONArray(state.logs))
             .toString()
 
     private fun decode(raw: String): RuntimeBootstrapState {
@@ -72,6 +78,13 @@ class RuntimeBootstrapStateStore(context: Context) {
             message = json.optString("message", "Preparing Linux runtime"),
             error = json.optStringOrNull("error"),
             version = json.optStringOrNull("version"),
+            logs =
+                json.optJSONArray("logs")?.let { array ->
+                    (0 until array.length())
+                        .mapNotNull { index ->
+                            array.optString(index).takeIf(String::isNotBlank)
+                        }
+                } ?: emptyList(),
         )
     }
 
@@ -83,4 +96,14 @@ class RuntimeBootstrapStateStore(context: Context) {
         const val KEY_STATE = "state"
         val LOCK = Any()
     }
+}
+
+private const val MAX_RUNTIME_LOG_LINES = 80
+private val LOG_TIME_FORMATTER =
+    DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
+
+internal fun RuntimeBootstrapState.withLog(message: String): RuntimeBootstrapState {
+    val line = "${LOG_TIME_FORMATTER.format(Instant.now())}  $message"
+    if (logs.lastOrNull()?.endsWith(message) == true) return this
+    return copy(logs = (logs + line).takeLast(MAX_RUNTIME_LOG_LINES))
 }

@@ -18,7 +18,7 @@ internal object RuntimeBootstrapManager {
                     phase = RuntimeBootstrapPhase.UNAVAILABLE,
                     message = "This device ABI is not supported by the Linux runtime",
                     error = it.message,
-                )
+                ).withLog("Unsupported device ABI: ${it.message ?: "unknown"}")
             }
         val index =
             readIndex(context)
@@ -31,14 +31,14 @@ internal object RuntimeBootstrapManager {
                     RuntimeBootstrapState(
                         phase = RuntimeBootstrapPhase.UNAVAILABLE,
                         message = "This build has no Linux runtime pack manifest",
-                    )
+                    ).withLog("No runtime-pack.json manifest found in this build")
                 }
         val pack =
             index.packs[abi]
                 ?: return RuntimeBootstrapState(
                     phase = RuntimeBootstrapPhase.UNAVAILABLE,
                     message = "No Linux runtime pack is available for $abi",
-                )
+                ).withLog("No Linux runtime pack is published for $abi")
         if (RuntimePackStore.isInstalled(context, pack)) {
             return RuntimeBootstrapState(
                 phase = RuntimeBootstrapPhase.READY,
@@ -66,7 +66,7 @@ internal object RuntimeBootstrapManager {
             totalBytes = pack.size,
             message = "Downloading Linux runtime components",
             version = pack.version,
-        )
+        ).withLog("Preparing runtime pack ${pack.version.take(12)} for $abi")
     }
 
     fun ensureStarted(context: Context) {
@@ -85,12 +85,15 @@ internal object RuntimeBootstrapManager {
         val current = store.current()
         if (current.phase == RuntimeBootstrapPhase.FAILED) {
             store.save(
-                current.copy(
-                    phase = RuntimeBootstrapPhase.IDLE,
-                    error = null,
-                    message = "Preparing Linux runtime download",
-                ),
+                current
+                    .copy(
+                        phase = RuntimeBootstrapPhase.IDLE,
+                        error = null,
+                        message = "Preparing Linux runtime download",
+                    )
+                    .withLog("Retry requested; resuming runtime setup"),
             )
+            broadcastState(context)
         }
         startBootstrapService(context)
     }
@@ -99,12 +102,15 @@ internal object RuntimeBootstrapManager {
         val state = currentState(context)
         runCatching { RuntimeBootstrapService.start(context) }
             .onFailure { error ->
+                val reason = error.message ?: error.javaClass.simpleName
                 RuntimeBootstrapStateStore(context).save(
-                    state.copy(
-                        phase = RuntimeBootstrapPhase.FAILED,
-                        message = "Could not start Linux runtime download",
-                        error = error.message ?: error.javaClass.simpleName,
-                    ),
+                    state
+                        .copy(
+                            phase = RuntimeBootstrapPhase.FAILED,
+                            message = "Could not start Linux runtime download",
+                            error = reason,
+                        )
+                        .withLog("ERROR: Could not start runtime download service: $reason"),
                 )
                 broadcastState(context)
             }

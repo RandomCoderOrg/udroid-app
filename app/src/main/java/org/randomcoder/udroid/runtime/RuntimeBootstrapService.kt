@@ -86,15 +86,34 @@ class RuntimeBootstrapService : Service() {
             val finalZip =
                 File(downloads, "udroid-runtime-${pack.version}-${pack.sha256.take(12)}-$abi.zip")
             val partialZip = File(downloads, "${finalZip.name}.part")
+            val partialBytes = partialZip.length()
+            val resuming = partialBytes > 0L && partialBytes < pack.size
             val initial =
                 store.save(
-                    RuntimeBootstrapState(
-                        phase = RuntimeBootstrapPhase.DOWNLOADING,
-                        completedBytes = partialZip.length(),
-                        totalBytes = pack.size,
-                        message = "Downloading Linux runtime components",
-                        version = pack.version,
-                    ),
+                    store
+                        .current()
+                        .copy(
+                            phase = RuntimeBootstrapPhase.DOWNLOADING,
+                            completedBytes = partialBytes,
+                            totalBytes = pack.size,
+                            message =
+                                if (resuming) {
+                                    "Resuming Linux runtime download"
+                                } else {
+                                    "Downloading Linux runtime components"
+                                },
+                            error = null,
+                            version = pack.version,
+                        )
+                        .withLog(
+                            if (resuming) {
+                                "Resuming runtime pack ${pack.version.take(12)} from " +
+                                    "${formatBytes(partialBytes)} / ${formatBytes(pack.size)}"
+                            } else {
+                                "Downloading runtime pack ${pack.version.take(12)} " +
+                                    "for $abi (${formatBytes(pack.size)})"
+                            },
+                        ),
                 )
             RuntimeBootstrapManager.broadcastState(this)
             val progress = DownloadProgress(initial)
@@ -112,13 +131,17 @@ class RuntimeBootstrapService : Service() {
                         onVerifyProgress = progress::publishVerify,
                     )
             store.save(
-                RuntimeBootstrapState(
-                    phase = RuntimeBootstrapPhase.EXTRACTING,
-                    completedBytes = result.byteCount,
-                    totalBytes = result.byteCount,
-                    message = "Installing Linux runtime components",
-                    version = pack.version,
-                ),
+                store
+                    .current()
+                    .copy(
+                        phase = RuntimeBootstrapPhase.EXTRACTING,
+                        completedBytes = result.byteCount,
+                        totalBytes = result.byteCount,
+                        message = "Installing Linux runtime components",
+                        error = null,
+                        version = pack.version,
+                    )
+                    .withLog("SHA-256 verified; extracting ${formatBytes(result.byteCount)}"),
             )
             RuntimeBootstrapManager.broadcastState(this)
             val manifest = RuntimePackArchive.readManifest(result.file)
@@ -155,13 +178,17 @@ class RuntimeBootstrapService : Service() {
 
     private fun publishReady(pack: RuntimePackIndexEntry) {
         store.save(
-            RuntimeBootstrapState(
-                phase = RuntimeBootstrapPhase.READY,
-                completedBytes = pack.size,
-                totalBytes = pack.size,
-                message = "Linux runtime ready",
-                version = pack.version,
-            ),
+            store
+                .current()
+                .copy(
+                    phase = RuntimeBootstrapPhase.READY,
+                    completedBytes = pack.size,
+                    totalBytes = pack.size,
+                    message = "Linux runtime ready",
+                    error = null,
+                    version = pack.version,
+                )
+                .withLog("Linux runtime ready (${pack.version.take(12)})"),
         )
         RuntimeBootstrapManager.broadcastState(this)
     }
@@ -169,11 +196,13 @@ class RuntimeBootstrapService : Service() {
     private fun publishFailure(message: String) {
         val current = store.current()
         store.save(
-            current.copy(
-                phase = RuntimeBootstrapPhase.FAILED,
-                message = "Linux runtime download failed",
-                error = message,
-            ),
+            current
+                .copy(
+                    phase = RuntimeBootstrapPhase.FAILED,
+                    message = "Linux runtime download failed",
+                    error = message,
+                )
+                .withLog("ERROR: $message"),
         )
         RuntimeBootstrapManager.broadcastState(this)
     }
@@ -245,27 +274,40 @@ class RuntimeBootstrapService : Service() {
     private inner class DownloadProgress(initial: RuntimeBootstrapState) {
         private var lastPublishedAt = 0L
         private var lastState = initial
+        private var lastMilestone = (initial.percentage / LOG_PROGRESS_MILESTONE) * LOG_PROGRESS_MILESTONE
+        private var verifyLogged = false
 
         fun publishDownload(progress: ByteProgress) {
             val now = System.currentTimeMillis()
             if (now - lastPublishedAt < PROGRESS_INTERVAL_MS) return
             lastPublishedAt = now
             val total = progress.totalBytes.takeIf { it > 0L } ?: lastState.totalBytes
-            lastState =
-                store.save(
-                    RuntimeBootstrapState(
-                        phase = RuntimeBootstrapPhase.DOWNLOADING,
-                        completedBytes = progress.completedBytes,
-                        totalBytes = total,
-                        message =
-                            if (progress.resumed) {
-                                "Resuming Linux runtime download"
-                            } else {
-                                "Downloading Linux runtime components"
-                            },
-                        version = lastState.version,
-                    ),
+            val next =
+                lastState.copy(
+                    phase = RuntimeBootstrapPhase.DOWNLOADING,
+                    completedBytes = progress.completedBytes,
+                    totalBytes = total,
+                    message =
+                        if (progress.resumed) {
+                            "Resuming Linux runtime download"
+                        } else {
+                            "Downloading Linux runtime components"
+                        },
+                    error = null,
+                    version = lastState.version,
                 )
+            val milestone = (next.percentage / LOG_PROGRESS_MILESTONE) * LOG_PROGRESS_MILESTONE
+            val updated =
+                if (total > 0L && milestone > lastMilestone) {
+                    lastMilestone = milestone
+                    next.withLog(
+                        "Downloaded $milestone% " +
+                            "(${formatBytes(next.completedBytes)} / ${formatBytes(total)})",
+                    )
+                } else {
+                    next
+                }
+            lastState = store.save(updated)
             RuntimeBootstrapManager.broadcastState(this@RuntimeBootstrapService)
             if (total > 0L) {
                 post(
@@ -280,16 +322,23 @@ class RuntimeBootstrapService : Service() {
 
         fun publishVerify(progress: ByteProgress) {
             val total = progress.totalBytes.takeIf { it > 0L } ?: lastState.totalBytes
-            lastState =
-                store.save(
-                    RuntimeBootstrapState(
-                        phase = RuntimeBootstrapPhase.VERIFYING,
-                        completedBytes = progress.completedBytes,
-                        totalBytes = total,
-                        message = "Verifying Linux runtime components",
-                        version = lastState.version,
-                    ),
+            val next =
+                lastState.copy(
+                    phase = RuntimeBootstrapPhase.VERIFYING,
+                    completedBytes = progress.completedBytes,
+                    totalBytes = total,
+                    message = "Verifying Linux runtime components",
+                    error = null,
+                    version = lastState.version,
                 )
+            val updated =
+                if (!verifyLogged) {
+                    verifyLogged = true
+                    next.withLog("Download complete; verifying SHA-256 digest")
+                } else {
+                    next
+                }
+            lastState = store.save(updated)
             RuntimeBootstrapManager.broadcastState(this@RuntimeBootstrapService)
             post(
                 NOTIFICATION_ID,
@@ -305,6 +354,7 @@ class RuntimeBootstrapService : Service() {
         private const val CHANNEL = "udroid-runtime-bootstrap"
         private const val NOTIFICATION_ID = 4200
         private const val PROGRESS_INTERVAL_MS = 500L
+        private const val LOG_PROGRESS_MILESTONE = 25
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(
