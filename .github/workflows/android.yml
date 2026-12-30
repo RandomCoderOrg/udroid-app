@@ -23,6 +23,11 @@ jobs:
     name: Build native runtime packs
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      # Bump when runtime build commands or system build tools change.
+      RUNTIME_CACHE_EPOCH: v1
+      RUNTIME_NDK_VERSION: 28.2.13676358
+      RUNTIME_TAR_NDK_VERSION: 26.1.10909125
 
     steps:
       - name: Check out source
@@ -30,19 +35,52 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Compute runtime cache key
+        id: runtime-key
+        shell: bash
+        run: |
+          key="$(
+            {
+              echo "epoch=${RUNTIME_CACHE_EPOCH}"
+              echo "ndk=${RUNTIME_NDK_VERSION}"
+              echo "tar_ndk=${RUNTIME_TAR_NDK_VERSION}"
+              git -C third_party/termux-x11 rev-parse HEAD
+              git -C third_party/termux-x11 status --porcelain --untracked-files=no
+              find tools app/src/main/cpp patches runtime-prebuilt \
+                third_party/termux/terminal-emulator/src/main/jni \
+                THIRD_PARTY_NOTICES.md \
+                -type f -print0 |
+                LC_ALL=C sort -z |
+                xargs -0 sha256sum
+            } | sha256sum | cut -d ' ' -f 1
+          )"
+          echo "key=${key}" >> "${GITHUB_OUTPUT}"
+
+      - name: Restore native runtime cache
+        id: runtime-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/runtime-stage
+            build/native-jni
+            build/runtime-dist
+          key: native-runtime-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime-key.outputs.key }}
+
       - name: Set up Android SDK
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
         uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
 
       - name: Install native build toolchains
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           sdkmanager \
-            "ndk;28.2.13676358" \
-            "ndk;26.1.10909125"
-          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/28.2.13676358" >> "${GITHUB_ENV}"
-          echo "UDROID_TAR_NDK_HOME=${ANDROID_HOME}/ndk/26.1.10909125" >> "${GITHUB_ENV}"
+            "ndk;${RUNTIME_NDK_VERSION}" \
+            "ndk;${RUNTIME_TAR_NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${RUNTIME_NDK_VERSION}" >> "${GITHUB_ENV}"
+          echo "UDROID_TAR_NDK_HOME=${ANDROID_HOME}/ndk/${RUNTIME_TAR_NDK_VERSION}" >> "${GITHUB_ENV}"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             bison \
@@ -59,33 +97,6 @@ jobs:
             unzip \
             xz-utils \
             zip
-
-      - name: Compute runtime cache key
-        id: runtime-key
-        shell: bash
-        run: |
-          key="$(
-            {
-              git -C third_party/termux-x11 rev-parse HEAD
-              git -C third_party/termux-x11 status --porcelain --untracked-files=no
-              find tools app/src/main/cpp patches runtime-prebuilt \
-                third_party/termux/terminal-emulator/src/main/jni \
-                -type f -print0 |
-                LC_ALL=C sort -z |
-                xargs -0 sha256sum
-            } | sha256sum | cut -d ' ' -f 1
-          )"
-          echo "key=${key}" >> "${GITHUB_OUTPUT}"
-
-      - name: Cache native runtime build
-        id: runtime-cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            build/runtime-stage
-            build/native-jni
-            build/runtime-dist
-          key: native-runtime-v1-${{ runner.os }}-${{ steps.runtime-key.outputs.key }}
 
       - name: Build runtime packs and native libraries
         if: steps.runtime-cache.outputs.cache-hit != 'true'
