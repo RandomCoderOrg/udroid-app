@@ -2,6 +2,7 @@ package org.randomcoder.udroid.x11;
 
 import android.content.Context;
 import android.os.ParcelFileDescriptor;
+import android.view.Surface;
 import org.randomcoder.udroid.runtime.NativeLibraryLoader;
 
 final class X11NativeBridge {
@@ -13,4 +14,5 @@ final class X11NativeBridge {
 
     static native boolean start(String[] arguments);
     static native ParcelFileDescriptor getXConnection();
+    static native void windowChanged(Surface surface);
 }

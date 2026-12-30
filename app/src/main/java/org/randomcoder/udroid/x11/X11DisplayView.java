@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Consumer;
 import org.randomcoder.udroid.x11.MouseButtonState.Source;
 
 /**
@@ -53,6 +54,8 @@ public final class X11DisplayView extends SurfaceView
     private final BaseInputConnection inputConnection;
     private boolean rendererAttached;
     private boolean surfaceAvailable;
+    private long nativeContext;
+    private Consumer<Surface> surfaceConsumer;
     private boolean imeHasCommittedText;
     private CharSequence composingText;
     private final MouseButtonState mouseButtons = new MouseButtonState();
@@ -70,7 +73,7 @@ public final class X11DisplayView extends SurfaceView
     public X11DisplayView(Context context) {
         super(context);
         inputSink = new StatefulX11InputSink(this);
-        inputSender = new InputEventSender(inputSink);
+        inputSender = new InputEventSender(null, inputSink);
         ViewConfiguration viewConfiguration = ViewConfiguration.get(context);
         trackpadGestures =
                 new TrackpadGestureController(
@@ -178,19 +181,34 @@ public final class X11DisplayView extends SurfaceView
                     int height
             ) {
                 surfaceAvailable = true;
-                X11DisplayView.this.surfaceChanged(holder.getSurface());
                 publishGeometry(width, height);
+                notifySurfaceChanged(holder.getSurface());
             }
 
             @Override
             public void surfaceDestroyed(@NonNull SurfaceHolder holder) {
                 releaseAllInput();
                 surfaceAvailable = false;
-                X11DisplayView.this.surfaceChanged(null);
+                notifySurfaceChanged(null);
             }
         });
         org.randomcoder.udroid.runtime.NativeLibraryLoader.INSTANCE.load(this.getContext(), "Xlorie");
-        nativeInit();
+        nativeContext = nativeInit();
+    }
+
+    public void setSurfaceConsumer(Consumer<Surface> consumer) {
+        surfaceConsumer = consumer;
+        if (rendererAttached && surfaceConsumer != null) {
+            Surface surface = surfaceAvailable && getHolder().getSurface().isValid()
+                    ? getHolder().getSurface() : null;
+            surfaceConsumer.accept(surface);
+        }
+    }
+
+    private void notifySurfaceChanged(Surface surface) {
+        if (rendererAttached && surfaceConsumer != null) {
+            surfaceConsumer.accept(surface);
+        }
     }
 
     public void attachRenderer(ParcelFileDescriptor descriptor) {
@@ -202,10 +220,11 @@ public final class X11DisplayView extends SurfaceView
             }
             return;
         }
-        connect(descriptor.detachFd());
+        if (nativeContext == 0) nativeContext = nativeInit();
+        connect(nativeContext, descriptor.detachFd());
         rendererAttached = true;
         if (surfaceAvailable && getHolder().getSurface().isValid()) {
-            surfaceChanged(getHolder().getSurface());
+            notifySurfaceChanged(getHolder().getSurface());
             publishGeometry(getWidth(), getHeight());
         }
         requestFocus();
@@ -214,7 +233,8 @@ public final class X11DisplayView extends SurfaceView
     public void detachRenderer() {
         if (!rendererAttached) return;
         releaseAllInput();
-        connect(-1);
+        notifySurfaceChanged(null);
+        connect(nativeContext, -1);
         rendererAttached = false;
     }
 
@@ -223,7 +243,7 @@ public final class X11DisplayView extends SurfaceView
     }
 
     public boolean isRendererAttached() {
-        return rendererAttached && connected();
+        return rendererAttached && connected(nativeContext);
     }
 
     public void applySettings(X11Settings updatedSettings) {
@@ -249,6 +269,7 @@ public final class X11DisplayView extends SurfaceView
             publishGeometry(getWidth(), getHeight());
         } else if (rendererAttached && filterChanged) {
             setFiltering(
+                    nativeContext,
                     settings.getDisplayFilter() == X11DisplayFilter.NEAREST
                             ? GLES20.GL_NEAREST
                             : GLES20.GL_LINEAR
@@ -267,19 +288,22 @@ public final class X11DisplayView extends SurfaceView
         guestHeight = viewport.getGuestHeight();
         int refreshRate = getDisplay() == null ? 60 : Math.round(getDisplay().getRefreshRate());
         setViewport(
+                nativeContext,
                 viewportLeft,
                 viewportTop,
                 viewportWidth,
                 viewportHeight,
                 guestWidth,
-                guestHeight
+                guestHeight,
+                0
         );
         setFiltering(
+                nativeContext,
                 settings.getDisplayFilter() == X11DisplayFilter.NEAREST
                         ? GLES20.GL_NEAREST
                         : GLES20.GL_LINEAR
         );
-        sendWindowChange(guestWidth, guestHeight, refreshRate, "builtin");
+        sendWindowChange(nativeContext, guestWidth, guestHeight, refreshRate, "builtin");
     }
 
     @Override
@@ -303,6 +327,11 @@ public final class X11DisplayView extends SurfaceView
             boolean preferScancodes = inputSender.preferScancodes;
             if (usePhysicalKeyEvents) inputSender.preferScancodes = true;
             try {
+                if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE &&
+                        event.getAction() == KeyEvent.ACTION_UP &&
+                        event.hasNoModifiers()) {
+                    return sendKeyEvent(event.getScanCode(), event.getKeyCode(), false);
+                }
                 return inputSender.sendKeyEvent(event);
             } finally {
                 inputSender.preferScancodes = preferScancodes;
@@ -504,7 +533,7 @@ public final class X11DisplayView extends SurfaceView
     }
 
     public void setOverlayKey(int keyCode, boolean pressed) {
-        if (!rendererAttached || !connected()) return;
+        if (!rendererAttached || !connected(nativeContext)) return;
         if (pressed ? overlayKeysDown.add(keyCode) : overlayKeysDown.remove(keyCode)) {
             sendKeyEvent(0, keyCode, pressed);
         }
@@ -625,7 +654,7 @@ public final class X11DisplayView extends SurfaceView
 
     private void releaseAllInput() {
         for (int keyCode : overlayKeysDown) {
-            if (rendererAttached && connected()) sendKeyEvent(0, keyCode, false);
+            if (rendererAttached && connected(nativeContext)) sendKeyEvent(0, keyCode, false);
         }
         overlayKeysDown.clear();
         trackpadGestures.cancel();
@@ -645,9 +674,21 @@ public final class X11DisplayView extends SurfaceView
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (nativeContext == 0) nativeContext = nativeInit();
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
         releaseAllInput();
+        notifySurfaceChanged(null);
         super.onDetachedFromWindow();
+        if (nativeContext != 0) {
+            nativeDestroy(nativeContext);
+            nativeContext = 0;
+        }
+        rendererAttached = false;
     }
 
     private boolean replaceImeText(CharSequence replacement, boolean keepComposing) {
@@ -711,39 +752,80 @@ public final class X11DisplayView extends SurfaceView
         // renderer/surface checkpoint.
     }
 
-    private native void nativeInit();
-    private native void surfaceChanged(Surface surface);
+    @SuppressWarnings("unused")
+    private void clientConnectedStateChanged() {
+        releaseAllInput();
+    }
+
+    @SuppressWarnings("unused")
+    private void serverHeartbeat(long timestamp) {}
+
+    @SuppressWarnings("unused")
+    private void setRendererViewport(
+            int x,
+            int y,
+            int width,
+            int height,
+            float sourceLeft,
+            float sourceTop,
+            float sourceWidth,
+            float sourceHeight
+    ) {}
+
+    @SuppressWarnings("unused")
+    private void onSyncReply(int serial) {}
+
+    private native long nativeInit();
+    private native void nativeDestroy(long ptr);
     private static native void setViewport(
+            long ptr,
             int x,
             int y,
             int width,
             int height,
             int expectedWidth,
-            int expectedHeight
+            int expectedHeight,
+            int hiddenBottom
     );
-    private static native void setFiltering(int filtering);
-    private static native void connect(int fd);
-    private static native boolean connected();
+    private static native void setFiltering(long ptr, int filtering);
+    private static native void connect(long ptr, int fd);
+    private static native boolean connected(long ptr);
     private static native void sendWindowChange(
+            long ptr,
             int width,
             int height,
             int refreshRate,
             String displayName
     );
+
     @Override
     public boolean sendKeyEvent(int scanCode, int keyCode, boolean keyDown) {
-        return sendKeyEvent(scanCode, keyCode, keyDown, 0);
+        return nativeContext != 0 &&
+                sendKeyEvent(nativeContext, scanCode, keyCode, keyDown);
     }
 
-    private native boolean sendKeyEvent(
+    private static native boolean sendKeyEvent(
+            long ptr,
             int scanCode,
             int keyCode,
-            boolean keyDown,
-            int reserved
+            boolean keyDown
     );
 
     @Override
-    public native void sendMouseEvent(
+    public void sendMouseEvent(
+            float x,
+            float y,
+            int button,
+            boolean buttonDown,
+            boolean relative
+    ) {
+        if (nativeContext != 0) {
+            sendMouseEvent(nativeContext, x, y, button, buttonDown, relative);
+        }
+    }
+
+    private static native void sendMouseEvent(
+            long ptr,
             float x,
             float y,
             int button,
@@ -757,13 +839,42 @@ public final class X11DisplayView extends SurfaceView
     }
 
     @Override
-    public native void sendTouchEvent(int action, int id, int x, int y);
+    public void sendTouchEvent(int action, int id, int x, int y) {
+        if (nativeContext != 0) sendTouchEvent(nativeContext, action, id, x, y);
+    }
+
+    private static native void sendTouchEvent(
+            long ptr,
+            int action,
+            int id,
+            int x,
+            int y
+    );
 
     @Override
-    public native void sendTouchFrame(int[] events, int eventCount);
+    public void sendTouchFrame(int[] events, int eventCount) {
+        if (nativeContext != 0) sendTouchFrame(nativeContext, events, eventCount);
+    }
+
+    private static native void sendTouchFrame(
+            long ptr,
+            int[] events,
+            int eventCount
+    );
 
     @Override
-    public native void sendTextEvent(byte[] text);
+    public void sendTextEvent(byte[] text) {
+        if (nativeContext != 0) sendTextEvent(nativeContext, text);
+    }
+
+    private static native void sendTextEvent(long ptr, byte[] text);
+
+    @Override
+    public void sendLockKeysState(int state) {
+        if (nativeContext != 0) sendLockKeysState(nativeContext, state);
+    }
+
+    private static native void sendLockKeysState(long ptr, int state);
 
     @Override
     public void sendStylusEvent(

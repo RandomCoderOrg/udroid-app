@@ -114,9 +114,17 @@ echo "==> Preparing Termux:X11 native source"
 bash "$ROOT/tools/prepare-termux-x11-source.sh"
 
 echo "==> Building Termux:X11 native library"
+AIDL_HEADERS="$WORK/aidl-headers"
+python3 "$ROOT/tools/generate-termux-x11-aidl-headers.py" \
+    "$ROOT/third_party/termux-x11/lorie/src/main/aidl/com/termux/x11" \
+    "$AIDL_HEADERS"
+TERMUX_X11_LOADER="$ROOT/third_party/termux-x11/shell-loader/src/main/c/loader.cpp"
 for abi in "${ABIS[@]}"; do
     cmake_android "$abi" "$ROOT/third_party/termux-x11/lorie/src/main/cpp" \
-        "$WORK/xlorie/$abi" "$WORK/xlorie-out/$abi"
+        "$WORK/xlorie/$abi" "$WORK/xlorie-out/$abi" \
+        "-DLOADER=$TERMUX_X11_LOADER" \
+        "-DAIDL_HEADERS=$AIDL_HEADERS" \
+        "-DAPPLICATION_ID=org.randomcoder.udroid"
     cmake --build "$WORK/xlorie/$abi" --target Xlorie \
         --parallel "${UDROID_BUILD_JOBS:-4}"
     mkdir -p "$STAGE/runtime/$abi/jni"
@@ -124,8 +132,7 @@ for abi in "${ABIS[@]}"; do
     "$TOOLCHAIN/llvm-strip" --strip-unneeded "$STAGE/runtime/$abi/jni/libXlorie.so"
     xlorie_symbols="$("$TOOLCHAIN/llvm-nm" -D --defined-only "$STAGE/runtime/$abi/jni/libXlorie.so")"
     grep -q ' JNI_OnLoad$' <<<"$xlorie_symbols"
-    grep -q ' Java_org_randomcoder_udroid_x11_X11NativeBridge_start$' <<<"$xlorie_symbols"
-    grep -q ' Java_org_randomcoder_udroid_x11_X11NativeBridge_getXConnection$' <<<"$xlorie_symbols"
+    grep -q ' lorieMain$' <<<"$xlorie_symbols"
 done
 
 echo "==> Staging external runtime bundles"

@@ -13,5 +13,5 @@ fi
 # runtime pack. Keep the Gradle module Java-only so the APK build does not
 # invoke CMake or require the NDK.
 temporary="$GRADLE_FILE.tmp"
-grep -vF "externalNativeBuild.cmake.path" "$GRADLE_FILE" > "$temporary"
+grep -vE "externalNativeBuild\.cmake\.(path|arguments)" "$GRADLE_FILE" > "$temporary"
 mv "$temporary" "$GRADLE_FILE"

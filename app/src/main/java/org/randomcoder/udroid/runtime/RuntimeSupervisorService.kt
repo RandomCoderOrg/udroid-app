@@ -674,6 +674,10 @@ class RuntimeSupervisorService : Service() {
         }
     }
 
+    fun updateX11Surface(surface: android.view.Surface?) {
+        x11Controller.updateSurface(surface)
+    }
+
     fun startDesktop(
         rootfsName: String,
         environment: DesktopEnvironment,

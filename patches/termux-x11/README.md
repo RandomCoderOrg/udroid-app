@@ -1,74 +1,41 @@
 # Embedded Termux:X11 patch stack
 
-`tools/prepare-termux-x11-source.sh` applies the production series to pinned
-Termux:X11 commit `0cb0203`. Order is part of the ABI: guest producers, Xorg,
-Lorie, and the Android renderer must agree on buffer type, channel order,
-ownership, damage, and synchronization.
+`tools/prepare-termux-x11-source.sh` applies the uDroid patches to pinned
+Termux:X11 commit `13d796d` (`v1.03.06`). The patches are repo-relative and
+apply directly at `third_party/termux-x11`; upstream's CMake build applies its
+own submodule patches afterwards.
 
-Each patch has a kernel-style subject and a short explanation of the problem it
-solves. Production patches live here; noisy probes live in `diagnostics/`;
-unsafe or incomplete work lives in `experiments/` and is never applied
-automatically.
+The stack was reduced from 21 patches to 3 component patches after checking
+upstream v1.03.06:
 
-## Patch inventory
+- GPU Present copy offload was removed upstream (`a3c9c20`), so uDroid no
+  longer carries GPU-copy, detached-renderer, damage-ordering, ownership, or
+  incoherence-probe patches.
+- DRI3 AHB content semantics, logical pixmap size, undersized-AHB rejection,
+  and AHB release-on-failure are upstream (`11f98a5`, `4f706f3`, `67753a7`,
+  `ccc6218`).
+- Upstream now samples importable DMA-BUFs directly and probes/caches the
+  import route, so the capture-side route probe is no longer needed.
+- The xserver patch idempotence and Android `Xlocale.h` patches were tied to
+  the old source tree and are no longer required.
 
-The table names the patches; `tools/prepare-termux-x11-source.sh` is the
-authoritative application order because some later-numbered patches depend on
-Xserver changes applied outside `lorie/`.
+## Production patches
 
-| Patch | Purpose | Applied by default |
-| --- | --- | --- |
-| `0000` | Makes upstream nested Xserver patching idempotent when later uDroid patches extend the same files. | Yes |
-| `0001` | Restores Android's `xlocale.h` include order for the embedded libX11 build. | Yes |
-| `0002` | Replaces Termux:X11's JNI server entry point with uDroid's native bridge. | Yes |
-| `0003` | Connects the embedded renderer and X server through uDroid's JNI bridge. | Yes |
-| `0004` | Batches touch frames so one Android gesture reaches X11 as one ordered update. | Yes |
-| `0005` | Synchronizes DMA-BUF CPU reads used by GLES upload fallback. | Yes |
-| `0006` | Samples imported AHardwareBuffers as external textures instead of assuming ordinary 2D texture storage. | Yes |
-| `0007` | Defines private RGBA/BGRA content semantics, bounds socket handshakes, and preserves AHardwareBuffer ownership on failure. | Yes |
-| `0008` | Publishes the private buffer-transport contract on the X11 root window. | Yes |
-| `0009` | Defers GPU-only Present work while the Android renderer is detached. | Yes |
-| `0011` | Adds low-overhead Perfetto slices around draw, fence, and swap operations. | Yes |
-| `0015` | Exports CPU-mappable redirected pixmaps through DRI3 using aligned DMA-heap storage. | Yes |
-| `0016` | Accepts existing DMA-BUF and AHardwareBuffer pixmaps as GPU-copy sources instead of forcing a CPU fallback. | Yes |
-| `0017` | Exports existing AHardwareBuffer pixmaps through DRI3 without replacing their storage. | Yes |
-| `0018` | Orders Present damage, ownership, GPU copies, and CPU fallback. | Yes |
-| `0019` | Synchronizes nested EXA CPU reads/writes to DMA-BUF pixmaps. | Yes |
-| `0020` | Reports the active EGL/GLES import contract, eligible route, and fallback reason once at renderer startup. | Yes |
-| `0021` | Keeps padded AHardwareBuffer dimensions out of the logical X pixmap size and rejects undersized imports. | Yes |
-| `0022` | Disables Present GPU copies when CPU and GPU views of the same AHardwareBuffer are incoherent. | Yes |
-| `0023` | Transfers AHardwareBuffer ownership between EXA CPU access and fenced GPU Present copies. | Yes |
-| `0024` | Applies one GPU Present copy per redraw, then uses the fenced standalone path while the Android frame is pending. | Yes |
-
-## Non-production patches
-
-| Patch | Purpose | How it is used |
-| --- | --- | --- |
-| `diagnostics/0012` | Logs raw-FD duplication, mmap, dimensions, and errno. | Applied with `UDROID_X11_DIAGNOSTICS=1`. |
-| `experiments/0013` | Fixes an upstream width/height typo in direct flip. | Never applied: it exposes an unqualified direct-flip path whose ownership/fence contract is incomplete. |
-
-The diagnostic profile adds observability only; it does not change the selected
-buffer transport. Production builds must not set `UDROID_X11_DIAGNOSTICS`.
-Use the upstream `-disable-gpu-present` server option for CPU/GPU Present A/B
-tests; no source patch is needed. Perfetto slices and X11 Present tools cover
-lifecycle timing without permanent per-frame logging.
+| Patch | Purpose |
+| --- | --- |
+| `0001-udroid-embedding-and-input.patch` | Registers uDroid JNI entry points on `X11NativeBridge`/`X11DisplayView`, starts the X server without Termux's Java host or TCP knock listener, forwards surfaces to the server process, and batches multi-contact touch frames into one ordered event. |
+| `0002-udroid-buffer-transport.patch` | Synchronizes DMA-BUF CPU reads/writes (`DMA_BUF_IOCTL_SYNC`) for GL upload and EXA access, exposes the external-OES sampling texture, publishes `_UDROID_X11_BUFFER_TRANSPORT` and DRI3 modifiers, bounds the AHB socket handshake, and implements standard DRI3 pixmap export. |
+| `0003-udroid-renderer.patch` | Adds external-OES sampling programs to the C++ renderer and ATrace slices around draw, fence, and swap. |
 
 ## Validation
 
-Run source preparation twice for each profile. The second run verifies semantic
-idempotence rather than only a clean first apply:
+Run source preparation twice to check idempotence:
 
 ```sh
 ./tools/prepare-termux-x11-source.sh
 ./tools/prepare-termux-x11-source.sh
-UDROID_X11_DIAGNOSTICS=1 ./tools/prepare-termux-x11-source.sh
-UDROID_X11_DIAGNOSTICS=1 ./tools/prepare-termux-x11-source.sh
-./tools/prepare-termux-x11-source.sh
 ```
 
-The final standard run also verifies diagnostic patches can be removed cleanly.
-Before release, replay both profiles from a fresh pinned submodule checkout;
-semantic markers prove idempotence but cannot detect stale patch context.
-Then rebuild the APK. Device qualification must include a composited desktop,
-normal channel colors, repeated window movement, typed repaint, and Present
-offload counters; a visible first frame alone is insufficient.
+A fresh checkout must also build `tools/build-runtime-pack.sh` (which generates
+the Termux:X11 AIDL native headers and passes the loader/application id to
+CMake) and the APK build.

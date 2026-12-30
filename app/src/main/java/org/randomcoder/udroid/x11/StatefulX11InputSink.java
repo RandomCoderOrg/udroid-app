@@ -60,6 +60,11 @@ public final class StatefulX11InputSink implements X11InputSink {
     }
 
     @Override
+    public void sendLockKeysState(int state) {
+        delegate.sendLockKeysState(state);
+    }
+
+    @Override
     public void sendTouchEvent(int action, int pointerId, int x, int y) {
         if (!acceptTouchEvent(action, pointerId)) {
             return;
