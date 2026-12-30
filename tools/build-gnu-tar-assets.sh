@@ -7,8 +7,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # incorrectly assumes the API 35 time-zone functions are also available.
 # NDK 26.1 provides the same API 26 ABI without that misleading declaration.
 NDK="${UDROID_TAR_NDK_HOME:-${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk/26.1.10909125}"
-TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+case "$(uname -s)" in
+    Darwin) build_host=darwin-x86_64 ;;
+    Linux) build_host=linux-x86_64 ;;
+    *) echo "Unsupported build host: $(uname -s)" >&2; exit 2 ;;
+esac
+TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/$build_host/bin"
 API=26
+ASSETS_ROOT="${UDROID_RUNTIME_ASSETS_ROOT:-$ROOT/build/runtime-stage/runtime}"
 
 TAR_VERSION=1.35
 TAR_SHA256=4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16
@@ -19,13 +25,22 @@ GLOB_H_SHA256=ff4512c530aea288693f5be17e98c77faf7f449ea439df46164ad34aab197122
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/udroid-gnu-tar-build.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d ' ' -f 1
+    else
+        shasum -a 256 "$1" | cut -d ' ' -f 1
+    fi
+}
+
 fetch_checked() {
     local url="$1"
     local output="$2"
     local expected="$3"
-    curl --fail --location --silent --show-error "$url" --output "$output"
+    curl --fail --location --silent --show-error \
+        --retry 3 --connect-timeout 10 --max-time 120 "$url" --output "$output"
     local actual
-    actual="$(shasum -a 256 "$output" | cut -d ' ' -f 1)"
+    actual="$(sha256_file "$output")"
     if [[ "$actual" != "$expected" ]]; then
         echo "Checksum mismatch for $url" >&2
         echo "expected $expected" >&2
@@ -90,10 +105,11 @@ build_abi() {
         make -j"${UDROID_BUILD_JOBS:-8}"
     )
 
-    local destination="$ROOT/app/src/main/assets/runtime/$abi/tar"
+    local destination="$ASSETS_ROOT/$abi/tar"
+    mkdir -p "$(dirname "$destination")"
     "$strip" "$build/src/tar" -o "$destination"
     chmod 755 "$destination"
-    echo "$abi: $(shasum -a 256 "$destination" | cut -d ' ' -f 1)"
+    echo "$abi: $(sha256_file "$destination")"
 }
 
 if [[ "$#" -eq 0 ]]; then

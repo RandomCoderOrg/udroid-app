@@ -19,8 +19,112 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  runtime:
+    name: Build native runtime packs
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Install native build toolchains
+        shell: bash
+        run: |
+          sdkmanager \
+            "ndk;28.2.13676358" \
+            "ndk;26.1.10909125"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/28.2.13676358" >> "${GITHUB_ENV}"
+          echo "UDROID_TAR_NDK_HOME=${ANDROID_HOME}/ndk/26.1.10909125" >> "${GITHUB_ENV}"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            bison \
+            build-essential \
+            ca-certificates \
+            cmake \
+            curl \
+            flex \
+            git \
+            libarchive-tools \
+            ninja-build \
+            patch \
+            python3 \
+            unzip \
+            xz-utils \
+            zip
+
+      - name: Compute runtime cache key
+        id: runtime-key
+        shell: bash
+        run: |
+          key="$(
+            {
+              git -C third_party/termux-x11 rev-parse HEAD
+              git -C third_party/termux-x11 status --porcelain --untracked-files=no
+              find tools app/src/main/cpp patches runtime-prebuilt \
+                third_party/termux/terminal-emulator/src/main/jni \
+                -type f -print0 |
+                LC_ALL=C sort -z |
+                xargs -0 sha256sum
+            } | sha256sum | cut -d ' ' -f 1
+          )"
+          echo "key=${key}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache native runtime build
+        id: runtime-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/runtime-stage
+            build/native-jni
+            build/runtime-dist
+          key: native-runtime-v1-${{ runner.os }}-${{ steps.runtime-key.outputs.key }}
+
+      - name: Build runtime packs and native libraries
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          tools/build-runtime-pack.sh
+          tools/build-chroot-ng-asset.sh
+
+      - name: Verify runtime outputs
+        shell: bash
+        run: |
+          test -f build/runtime-dist/runtime-packs.json
+          ls build/runtime-dist/udroid-runtime-*.zip
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            test -f "build/native-jni/${abi}/libproot-loader.so"
+            test -f "build/native-jni/${abi}/libtermux.so"
+            test -f "build/native-jni/${abi}/libudroid_ahb_presenter.so"
+          done
+          test -f build/native-jni/arm64-v8a/libchroot-ng.so
+
+      - name: Upload runtime pack artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: udroid-runtime-packs
+          path: build/runtime-dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload native JNI artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: udroid-native-jni
+          path: build/native-jni/*
+          if-no-files-found: error
+          retention-days: 30
+
   build:
     name: Test and build APK
+    needs: runtime
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -29,6 +133,60 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: recursive
+
+      - name: Prepare Termux:X11 prebuilt-library build
+        shell: bash
+        run: tools/prepare-termux-x11-gradle.sh
+
+      - name: Download runtime packs
+        uses: actions/download-artifact@v8
+        with:
+          name: udroid-runtime-packs
+          path: runtime-artifacts
+
+      - name: Download native JNI artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: udroid-native-jni
+          path: native-jni
+
+      - name: Install native libraries into APK sources
+        shell: bash
+        run: |
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            mkdir -p "app/src/main/jniLibs/${abi}"
+            for library in libproot-loader.so libtermux.so libudroid_ahb_presenter.so; do
+              install -m 755 "native-jni/${abi}/${library}" "app/src/main/jniLibs/${abi}/${library}"
+            done
+          done
+          mkdir -p app/src/dev/jniLibs/arm64-v8a
+          install -m 755 native-jni/arm64-v8a/libchroot-ng.so \
+            app/src/dev/jniLibs/arm64-v8a/libchroot-ng.so
+
+      - name: Generate runtime pack index for this build
+        id: runtime-manifest
+        shell: bash
+        env:
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RUNTIME_RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            RUNTIME_RELEASE_TAG="runtime-dev"
+          fi
+          echo "release_tag=${RUNTIME_RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" &&
+                -n "${PR_HEAD_REPO}" &&
+                "${PR_HEAD_REPO}" != "${GITHUB_REPOSITORY}" ]]; then
+            mkdir -p app/src/main/assets
+            printf '{"format":1,"packs":{}}\n' > app/src/main/assets/runtime-pack.json
+            echo "Fork pull request: runtime packs are available as workflow artifacts only"
+          else
+            python3 tools/render-runtime-pack-index.py \
+              runtime-artifacts/runtime-packs.json \
+              "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RUNTIME_RELEASE_TAG}" \
+              app/src/main/assets/runtime-pack.json
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -41,13 +199,12 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Install pinned Android toolchain
+      - name: Install Android build toolchain
         shell: bash
         run: |
           sdkmanager \
             "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "ndk;28.2.13676358"
+            "build-tools;36.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -59,7 +216,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             desktop-file-utils \
             libx11-dev \
-            libxi-dev
+            libxi-dev \
+            unzip
           make -C tools/touchscope
           tools/touchscope/touchscope --self-test
           desktop-file-validate tools/touchscope/touchscope.desktop
@@ -146,6 +304,34 @@ jobs:
       - name: Verify embedded X11 release JNI contract
         run: tools/verify-release-jni-contract.sh "${{ steps.apk.outputs.apk_path }}"
 
+      - name: Verify packaged native libraries
+        shell: bash
+        env:
+          APK_PATH: ${{ steps.apk.outputs.apk_path }}
+        run: |
+          listing="$(unzip -Z1 "${APK_PATH}")"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            for library in libproot-loader.so libtermux.so libudroid_ahb_presenter.so; do
+              grep -Fx "lib/${abi}/${library}" <<<"${listing}" >/dev/null
+            done
+          done
+          if [[ "${{ steps.apk.outputs.variant }}" == "dev" ]]; then
+            grep -Fx "lib/arm64-v8a/libchroot-ng.so" <<<"${listing}" >/dev/null
+          fi
+          if grep -Fx "lib/arm64-v8a/libXlorie.so" <<<"${listing}" >/dev/null; then
+            echo "libXlorie.so should be provided by the runtime pack" >&2
+            exit 1
+          fi
+          unexpected_runtime_assets="$(
+            grep -E '^assets/runtime/' <<<"${listing}" |
+              grep -vE '^assets/runtime/arm64-v8a/chroot-ng/(LICENSE|NOTICE)$' || true
+          )"
+          if [[ -n "${unexpected_runtime_assets}" ]]; then
+            echo "APK still embeds assets/runtime payloads:" >&2
+            echo "${unexpected_runtime_assets}" >&2
+            exit 1
+          fi
+
       - name: Package release assets
         shell: bash
         env:
@@ -167,10 +353,54 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  publish-runtime-dev:
+    name: Publish development runtime packs
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download runtime pack artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: udroid-runtime-packs
+          path: runtime-dist
+
+      - name: Upload to rolling runtime-dev prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view runtime-dev --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create runtime-dev \
+              --repo "${GITHUB_REPOSITORY}" \
+              --prerelease \
+              --title "uDroid development runtime packs" \
+              --notes "Rolling runtime component packs for uDroid development builds." \
+              || true
+          fi
+          for attempt in 1 2 3; do
+            if gh release upload runtime-dev \
+              runtime-dist/udroid-runtime-*.zip \
+              runtime-dist/runtime-packs.json \
+              --repo "${GITHUB_REPOSITORY}" \
+              --clobber; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Could not upload development runtime packs" >&2
+          exit 1
+
   release:
     name: Publish GitHub prerelease
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs:
+      - runtime
+      - build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -182,6 +412,22 @@ jobs:
         with:
           name: udroid-${{ github.ref_name }}-prerelease
           path: release-assets
+
+      - name: Download runtime pack artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: udroid-runtime-packs
+          path: runtime-assets
+
+      - name: Add runtime packs to release assets
+        shell: bash
+        run: |
+          cp runtime-assets/udroid-runtime-*.zip release-assets/
+          cp runtime-assets/runtime-packs.json release-assets/
+          (
+            cd release-assets
+            sha256sum udroid-runtime-*.zip >> SHA256SUMS
+          )
 
       - name: Publish tagged prerelease
         shell: bash

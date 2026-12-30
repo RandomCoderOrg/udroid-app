@@ -15,9 +15,13 @@ supervised way to install and use Linux distributions on Android.
 1. Download the newest `.apk` from
    [GitHub Releases](https://github.com/RandomCoderOrg/udroid-app/releases).
 2. Open it and approve the installation.
+3. On first launch, let uDroid download and verify its Linux runtime pack
+   (PRoot, Termux:X11's native library, audio, and optional graphics runtimes).
 
 Android may ask you to allow installs from your browser or file manager. Once
-installed, uDroid can check for updates from **About**.
+installed, uDroid can check for updates from **About**. The runtime pack is
+downloaded separately from the APK, so the first launch needs an internet
+connection.
 
 ## Feature support
 

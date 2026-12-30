@@ -2,6 +2,7 @@ package org.randomcoder.udroid.audio
 
 import android.content.Context
 import android.os.Build
+import org.randomcoder.udroid.runtime.RuntimePackStore
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -14,7 +15,7 @@ data class AudioRuntime(
 )
 
 object AudioRuntimeInstaller {
-    private const val RUNTIME_VERSION = "17.0-3-2"
+    private const val RUNTIME_VERSION = "17.0-5-1"
     private const val VERSION_ENTRY = "VERSION"
     private val supportedAbis = setOf("arm64-v8a", "armeabi-v7a", "x86_64")
     private val expectedEntries =
@@ -83,7 +84,7 @@ object AudioRuntimeInstaller {
         destination: File,
     ) {
         val extracted = linkedSetOf<String>()
-        ZipInputStream(context.assets.open(assetPath).buffered()).use { input ->
+        ZipInputStream(RuntimePackStore.open(context, assetPath).buffered()).use { input ->
             while (true) {
                 val entry = input.nextEntry ?: break
                 val name = entry.name.removePrefix("./").removeSuffix("/")
@@ -126,5 +127,5 @@ object AudioRuntimeInstaller {
 
     private fun isComplete(directory: File): Boolean =
         expectedEntries.all { File(directory, it).isFile } &&
-            File(directory, VERSION_ENTRY).readText().trim() == "17.0-3"
+            File(directory, VERSION_ENTRY).readText().trim() == "17.0-5"
 }

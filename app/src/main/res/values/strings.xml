@@ -4,4 +4,5 @@
     <string name="installer_description">Downloads and verifies Linux images.</string>
     <string name="update_service_description">Downloads and verifies uDroid app updates.</string>
     <string name="supervisor_description">Keeps the Linux runtime and desktop process graph alive.</string>
+    <string name="runtime_bootstrap_description">Downloads and verifies the Linux runtime components needed by uDroid.</string>
 </resources>

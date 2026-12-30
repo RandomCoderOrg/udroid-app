@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPOSITORY_URL="https://packages.termux.dev/apt/termux-main"
 PACKAGE_MANIFEST="$ROOT/tools/pulseaudio-packages.tsv"
-PULSEAUDIO_VERSION="17.0-3"
+PULSEAUDIO_VERSION="17.0-5"
+ASSETS_ROOT="${UDROID_RUNTIME_ASSETS_ROOT:-$ROOT/build/runtime-stage/runtime}"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/udroid-pulseaudio.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -16,9 +17,16 @@ require_tool() {
     }
 }
 
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d ' ' -f 1
+    else
+        shasum -a 256 "$1" | cut -d ' ' -f 1
+    fi
+}
+
 require_tool bsdtar
 require_tool curl
-require_tool shasum
 require_tool zip
 
 fetch_checked() {
@@ -26,10 +34,11 @@ fetch_checked() {
     local destination="$2"
     local expected="$3"
     curl --fail --location --silent --show-error \
+        --retry 3 --connect-timeout 10 --max-time 120 \
         "$REPOSITORY_URL/$repository_path" \
         --output "$destination"
     local actual
-    actual="$(shasum -a 256 "$destination" | cut -d ' ' -f 1)"
+    actual="$(sha256_file "$destination")"
     if [[ "$actual" != "$expected" ]]; then
         echo "Checksum mismatch for $repository_path" >&2
         echo "expected $expected" >&2
@@ -127,14 +136,15 @@ build_abi() {
     # Keep the checked-in archive byte-for-byte reproducible. zip stores each
     # input mtime even with -X, so normalize files and feed a sorted file list.
     find "$stage" -type f -exec touch -t 202001010000 {} +
-    local destination="$ROOT/app/src/main/assets/runtime/$android_abi/pulseaudio-runtime.zip"
+    local destination="$ASSETS_ROOT/$android_abi/pulseaudio-runtime.zip"
     local staging_archive="$abi_work/pulseaudio-runtime.zip"
     (
         cd "$stage"
         find . -type f -print | LC_ALL=C sort | zip -9 -X -q "$staging_archive" -@
     )
+    mkdir -p "$(dirname "$destination")"
     install -m 644 "$staging_archive" "$destination"
-    echo "$android_abi: $(shasum -a 256 "$destination" | cut -d ' ' -f 1)"
+    echo "$android_abi: $(sha256_file "$destination")"
 }
 
 if [[ "$#" -eq 0 ]]; then

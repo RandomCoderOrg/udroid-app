@@ -6,7 +6,8 @@ Git tags matching `v*` are built by GitHub Actions. Each prerelease contains:
 
 - one universal, optimized APK for `arm64-v8a`, `armeabi-v7a`, and `x86_64`,
   signed with the project update key;
-- `SHA256SUMS` for the APK;
+- per-ABI Linux runtime pack zips and their `runtime-packs.json` index;
+- `SHA256SUMS` for the APK and runtime zips;
 - GitHub source archives with vendored Termux components and third-party
   notices.
 
@@ -15,7 +16,10 @@ for 30 days. It uses the `org.randomcoder.udroid.dev` application ID and the
 Android debug key, so it can be installed beside the update-signed app. PR
 artifacts include the pull request number and head commit, for example
 `udroid-pr-24-cf9c1ed-dev.apk`. These artifacts cannot update the official app
-or a debug build signed on another machine.
+or a debug build signed on another machine. Non-tag runs also upload their
+runtime packs as `udroid-runtime-packs`, and same-repository PR/branch runs
+publish them under the rolling `runtime-dev` GitHub prerelease so the dev APK
+can download them on first launch.
 
 The published `v0.0.2` APK predates stable update signing and retains its
 original debug asset name:
@@ -35,23 +39,57 @@ The first stable-signed build cannot replace an older ephemeral-debug-signed
 APK. Testers must reinstall once; later builds signed with the same key can use
 the in-app updater.
 
+## Runtime packs
+
+The APK does not embed PRoot, GNU tar, PulseAudio, Termux:X11's `libXlorie.so`,
+or the optional graphics runtimes. GitHub Actions builds and verifies those
+components, packages per-ABI runtime zips, and uploads them as workflow
+artifacts. The same zips are attached to release assets for tags; development
+builds publish them under the rolling `runtime-dev` prerelease so the dev APK
+can download and verify its matching pack on first launch.
+
+The small executable/JNI pieces that Android requires in the APK itself
+(`libproot-loader.so`, `libchroot-ng.so`, `libtermux.so`, and
+`libudroid_ahb_presenter.so`) are also built by the native Actions job and
+injected before the Gradle build. The APK embeds only a generated
+`runtime-pack.json` index with the pack URL, digest, and size for each ABI.
+
+`tools/build-runtime-pack.sh` currently builds PRoot and its loader, GNU tar,
+the runtime probe, PulseAudio (repacked from checksum-pinned Termux packages),
+`libtermux.so`, `libudroid_ahb_presenter.so`, and Termux:X11's `libXlorie.so`
+from pinned source. The externally maintained graphics bundles
+(`proot-sphal`, `venus-mesa`, `virgl-host`, `virgl-angle-vulkan`, and the
+gfxstream pair) are staged from `runtime-prebuilt/` into the same pack until
+their separate source builds are moved into this workflow.
+
+A fork pull request cannot write the shared `runtime-dev` prerelease, so its
+runtime zips remain workflow artifacts and its dev APK carries an empty runtime
+index.
+
 ## Build locally
 
 Requirements:
 
 - JDK 17 or newer
 - Android SDK platform 36
-- Android NDK 28.2 (runtime probes also build with NDK 26 or newer)
+- Android NDK 28.2 and 26.1 for local native builds
+- CMake, Ninja, Bison, Flex, and Python 3 for local runtime packing
 
 ```sh
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-./app/src/main/cpp/build-runtime-probe.sh
-./tools/build-proot-assets.sh
-./tools/build-gnu-tar-assets.sh
-./tools/build-pulseaudio-assets.sh
-./gradlew :app:assembleRelease
+export UDROID_TAR_NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125"
+tools/build-runtime-pack.sh
+tools/build-chroot-ng-asset.sh
 ```
+
+The runtime packs are written to `build/runtime-dist/`, the native libraries to
+`build/native-jni/`, and the staged payload to `build/runtime-stage/`. Copy the
+JNI files from `build/native-jni/<abi>/` into `app/src/main/jniLibs/<abi>/`
+(and `libchroot-ng.so` into `app/src/dev/jniLibs/arm64-v8a/`) and run
+`tools/prepare-termux-x11-gradle.sh` before a local assemble. A local Gradle
+build without `app/src/main/assets/runtime-pack.json` or a downloaded runtime
+pack shows the bootstrap screen instead of starting Linux.
 
 The app targets API 36. On Android 10 and newer it launches packaged Android
 ELFs through `/system/bin/linker(64)`. PRoot's static guest loader is installed

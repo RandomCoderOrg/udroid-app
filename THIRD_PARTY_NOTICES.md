@@ -81,11 +81,12 @@ files. Theme names may identify their respective upstream projects.
 - Integration design: `docs/X11_RUNTIME_ARCHITECTURE.md`
 - Local patch set: `patches/termux-x11`
 
-The Termux:X11 module is linked into the uDroid APK. Consequently, distributed
-APKs containing this module are GPLv3 combined works. uDroid-authored files
-retain their existing MIT grants and may also be distributed under GPLv3 as
-part of the combined application. Complete corresponding source includes this
-repository and all recursively pinned Termux:X11 submodules.
+The Termux:X11 module is linked into the uDroid APK, and its native
+`libXlorie.so` is distributed in the uDroid runtime pack. Consequently,
+distributed APKs containing this module are GPLv3 combined works. uDroid-authored
+files retain their existing MIT grants and may also be distributed under GPLv3
+as part of the combined application. Complete corresponding source includes
+this repository and all recursively pinned Termux:X11 submodules.
 
 ## PulseAudio and Termux runtime libraries
 
@@ -96,8 +97,8 @@ repository and all recursively pinned Termux:X11 submodules.
 - Repackaging script: `tools/build-pulseaudio-assets.sh`
 - PulseAudio license: GNU Lesser General Public License version 2.1 or later
 
-The APK contains a compact relocation of the official Termux PulseAudio
-runtime. It includes only the daemon, native TCP protocol, OpenSL ES
+The uDroid runtime pack contains a compact relocation of the official Termux
+PulseAudio runtime. It includes only the daemon, native TCP protocol, OpenSL ES
 sink/source modules, and their required shared libraries. uDroid does not
 expose PulseAudio beyond authenticated device-local loopback. The pinned
 manifest records every input package, version, repository path, and archive

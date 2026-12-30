@@ -8,3 +8,5 @@ local.properties
 captures/
 app/release/
 .codex-guest-prefix
+app/src/main/assets/runtime-pack.json
+__pycache__/

@@ -26,7 +26,7 @@ object NativeProbeInstaller {
         val staging = File(runtimeDirectory, "runtime_probe.staging")
         if (staging.exists()) staging.delete()
 
-        context.assets.open(assetPath).use { input ->
+        RuntimePackStore.open(context, assetPath).use { input ->
             FileOutputStream(staging).use { output ->
                 input.copyTo(output)
                 output.fd.sync()

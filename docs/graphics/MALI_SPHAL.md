@@ -11,14 +11,17 @@ cd proot-sphal
 cd /path/to/udroid-app
 ./scripts/package-proot-sphal.sh \
   /path/to/proot-sphal/.build/udroid/stage/opt/proot-sphal
-./gradlew :app:assembleRelease
+tools/build-runtime-pack.sh
 ```
+
+The packaged files are staged under `runtime-prebuilt/arm64-v8a/proot-sphal` and
+are delivered in the downloaded runtime pack rather than inside the APK.
 
 The packaging script follows the stage's symlinks into regular APK assets, records a SHA-256 for every file, and includes the upstream license notices. The app verifies the bundle when installing it into private storage. The same launch profile wraps terminal, desktop, and UI-launched app commands and binds the Android vendor partitions. `LD_PRELOAD` initializes libhybris for each dynamically linked guest process; it does not emulate a DRM render node or guarantee that an application's GL/Vulkan feature use works.
 
 The `3e23b8c` bundle passed requested GL 1.0–3.2 compatibility and GL 3.3–4.6 core draw/readback, GLES 1.1–3.2, five GBM/EGL and OpenCL cycles, 60 XCB Vulkan immediate presents, and 12 OpenVG checks through uDroid Dev PRoot on Mali-G57 MC3. Its Vulkan probe loaded all 16 packaged BCn shaders. The dev APK passed asset verification and unit tests, installed without clearing app data, and opened a terminal bound to the new versioned runtime. These are smoke tests, not API conformance or desktop qualification. The detailed results below also include earlier `709d2e2` tests and should not be read as fresh `3e23b8c` results.
 
-The optional fake-chroot-ng backend is built from [sylirre/fake-chroot-ng](https://github.com/sylirre/fake-chroot-ng) at `869c42b705e889a487a9503e219fedfab71f4d88`. From a checkout of that revision, `make CROSS=aarch64-linux-gnu-` builds `build/chroot-ng`; strip its debug symbols and copy it to `app/src/dev/jniLibs/arm64-v8a/libchroot-ng.so`. Copy its Apache-2.0 `LICENSE` and `NOTICE` to `app/src/dev/assets/runtime/arm64-v8a/chroot-ng`. The build verifies the SHA-256 of all three files. It must execute from Android's native-library directory: an executable copied into writable app-private files returned `Permission denied` from the app process. Each Linux system now has **Launch options** for its backend, built-in flags, and additional arguments. These affect interactive terminal, desktop, and app launches; install and health checks retain PRoot. A running Linux session must be stopped before changing them.
+The optional fake-chroot-ng backend is built from [sylirre/fake-chroot-ng](https://github.com/sylirre/fake-chroot-ng) at `869c42b705e889a487a9503e219fedfab71f4d88`. GitHub Actions builds and strips it with `tools/build-chroot-ng-asset.sh`, then injects the result as `app/src/dev/jniLibs/arm64-v8a/libchroot-ng.so` before assembling the APK. Its Apache-2.0 `LICENSE` and `NOTICE` live in `app/src/dev/assets/runtime/arm64-v8a/chroot-ng`. It must execute from Android's native-library directory: an executable copied into writable app-private files returned `Permission denied` from the app process. Each Linux system now has **Launch options** for its backend, built-in flags, and additional arguments. These affect interactive terminal, desktop, and app launches; install and health checks retain PRoot. A running Linux session must be stopped before changing them.
 
 An app-launched terminal with this profile selected was checked on-device: its PRoot command included the packaged SPHAL binding and wrapper, and the guest shell inherited the packaged ZenFox library path, libhybris preload, Mali vendor library, and Vulkan HAL path.
 

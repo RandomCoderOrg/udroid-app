@@ -19,6 +19,9 @@ on the phone and is useful before changing graphics settings.
 
 ## Install a Linux system
 
+On first launch, uDroid downloads and verifies its Linux runtime components.
+Wait for **Linux runtime ready** before installing a distribution.
+
 1. Open **Linux** and choose a distribution.
 2. Review its download size and file access.
 3. Select **Download image**.
