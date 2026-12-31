@@ -591,14 +591,15 @@ file on disk and preserve original animated formats such as GIF.
 
 **Chosen method**
 
-- `WaylandSessionActivity` now distinguishes **backgrounding** from
-  **finishing**:
-  - `onStop()` with `isFinishing == false` detaches the Android `Surface`,
-    releases input/clipboard listeners, and unbinds from
-    `RuntimeSupervisorService`, but leaves the embedded compositor and the
-    guest client process running in the `:wayland`/supervisor services.
-  - Back/`finish()` (`isFinishing == true`) stops the guest process and
-    compositor normally, removing the Wayland socket.
+- `WaylandSessionActivity.onStop()` detaches the Android `Surface`, releases
+  input/clipboard listeners, and unbinds from `RuntimeSupervisorService`, but
+  leaves the embedded compositor and the guest client process running in the
+  `:wayland`/supervisor services. This applies to Home/recents **and** to
+  Back/finish: backing out of the preview no longer kills the guest app.
+- The embedded Wayland session is tied to the Linux runtime lifetime and is
+  stopped when the Linux sessions are stopped (`stopRuntime` / terminal exit,
+  which calls `stopWaylandSession`) or when the supervisor service is
+  destroyed.
 - `RuntimeSupervisorService` records `activeWaylandRootfsName`. When the
   activity reopens for the same rootfs, `startWaylandSession()` returns the
   existing `activeRuntimeDirectory()` instead of restarting Weston or
@@ -626,8 +627,10 @@ file on disk and preserve original animated formats such as GIF.
   Obsidian PID; the guest `wl-paste` returned `probe-text`, no new compositor
   start was logged, and animated GIF regions resumed (53,834 changed pixels
   between 1 s-apart screenshots).
-- Explicit Back/finish stopped the compositor (`compositor thread stopped`) and
-  removed `wayland-0`, confirming the stop path still cleans up.
+- Back/finish while the Linux runtime remains active preserves the compositor
+  and guest app (same PID/socket), allowing the user to reopen the preview
+  into the same Obsidian session; stopping the Linux runtime tears down the
+  compositor and removes `wayland-0`.
 
 ### Surface resize/rotation and detach/reattach — implemented
 
