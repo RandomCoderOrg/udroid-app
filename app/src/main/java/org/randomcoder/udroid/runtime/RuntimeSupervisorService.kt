@@ -849,8 +849,18 @@ class RuntimeSupervisorService : Service() {
         uriList: String?,
         imagePath: String?,
         imageMime: String?,
+        fallbackImagePath: String? = null,
+        fallbackImageMime: String? = null,
     ) {
-        waylandController.setClipboardContent(plain, html, uriList, imagePath, imageMime)
+        waylandController.setClipboardContent(
+            plain,
+            html,
+            uriList,
+            imagePath,
+            imageMime,
+            fallbackImagePath,
+            fallbackImageMime,
+        )
     }
 
     fun waylandPointerButton(button: Int, pressed: Boolean) {

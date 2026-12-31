@@ -67,6 +67,8 @@ internal object WaylandServerProtocol {
     const val KEY_URI_LIST = "uri-list"
     const val KEY_IMAGE_PATH = "image-path"
     const val KEY_IMAGE_MIME = "image-mime"
+    const val KEY_FALLBACK_IMAGE_PATH = "fallback-image-path"
+    const val KEY_FALLBACK_IMAGE_MIME = "fallback-image-mime"
     const val KEY_BEFORE_LENGTH = "before-length"
     const val KEY_AFTER_LENGTH = "after-length"
     const val KEY_ACTION = "action"

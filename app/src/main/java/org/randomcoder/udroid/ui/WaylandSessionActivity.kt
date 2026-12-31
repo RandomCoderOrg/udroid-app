@@ -7,6 +7,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -23,9 +25,11 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import org.randomcoder.udroid.runtime.InstalledRootfsResolver
 import org.randomcoder.udroid.runtime.RuntimeSupervisorService
 import org.randomcoder.udroid.wayland.WaylandDisplayView
 import org.randomcoder.udroid.wayland.WaylandEventListener
+import org.randomcoder.udroid.wayland.WaylandRuntimePaths
 import java.io.File
 
 class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
@@ -314,9 +318,43 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                     runtimeService?.waylandTextAction(action)
                 }
 
-                override fun onWaylandImeContent(imagePath: String, imageMime: String) {
+                override fun onWaylandImeContent(
+                    imagePath: String,
+                    imageMime: String,
+                    fallbackImagePath: String?,
+                    fallbackImageMime: String?,
+                ) {
                     val service = runtimeService ?: return
-                    service.waylandSetClipboardContent(null, null, null, imagePath, imageMime)
+                    clearSharedClipboardMedia()
+                    val staged =
+                        stageMedia(
+                            baseName = "ime",
+                            sourcePath = imagePath,
+                            mime = imageMime,
+                            fallbackSourcePath = fallbackImagePath,
+                            fallbackMime = fallbackImageMime,
+                        )
+                    if (staged != null) {
+                        service.waylandSetClipboardContent(
+                            null,
+                            null,
+                            staged.guestFileUri + "\r\n",
+                            staged.imagePath,
+                            staged.imageMime,
+                            staged.fallbackImagePath,
+                            staged.fallbackImageMime,
+                        )
+                    } else {
+                        service.waylandSetClipboardContent(
+                            null,
+                            null,
+                            null,
+                            imagePath,
+                            imageMime,
+                            fallbackImagePath,
+                            fallbackImageMime,
+                        )
+                    }
                     service.waylandKey(29, true)
                     service.waylandKey(47, true)
                     service.waylandKey(47, false)
@@ -376,7 +414,13 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         imagePath: String?,
         imageMime: String?,
     ) {
-        val content = ClipboardContent(plain, html, uriList, imagePath, imageMime)
+        var finalImagePath = imagePath
+        var finalImageMime = imageMime
+        importGuestImageFromUriList(uriList)?.let { (file, mime) ->
+            finalImagePath = file.absolutePath
+            finalImageMime = mime
+        }
+        val content = ClipboardContent(plain, html, uriList, finalImagePath, finalImageMime)
         if (content.isEmpty()) return
         val clip = buildClipData(content) ?: return
         lastClipboardSignature = signature(content)
@@ -398,7 +442,10 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) displayView.requestFocus()
+        if (hasFocus) {
+            displayView.requestFocus()
+            if (waylandReady) onAndroidClipboardChanged()
+        }
     }
 
     override fun onStop() {
@@ -455,6 +502,195 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private fun clipboardDirectory(): File =
         File(cacheDir, WaylandClipboardProvider.DIRECTORY).apply { mkdirs() }
 
+    private fun sharedClipboardDirectory(): File =
+        WaylandRuntimePaths.clipboardDirectory(this).apply { mkdirs() }
+
+    private fun clearSharedClipboardMedia() {
+        sharedClipboardDirectory().listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+    }
+
+    private fun copyFileCapped(source: File, destination: File): Boolean {
+        if (!source.isFile) return false
+        if (runCatching { source.canonicalPath == destination.canonicalPath }.getOrDefault(false)) {
+            return true
+        }
+        return try {
+            source.inputStream().use { input ->
+                destination.parentFile?.mkdirs()
+                destination.outputStream().use { output ->
+                    val buffer = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_CLIPBOARD_BYTES) {
+                            throw IllegalStateException("Clipboard media exceeds size cap")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
+            }
+            true
+        } catch (_: Exception) {
+            destination.delete()
+            false
+        }
+    }
+
+    private fun createPngFallback(source: File, destination: File): Boolean {
+        val bitmap =
+            runCatching { BitmapFactory.decodeFile(source.absolutePath) }.getOrNull()
+                ?: return false
+        return try {
+            destination.parentFile?.mkdirs()
+            val saved =
+                destination.outputStream().use { output ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+                }
+            if (!saved) destination.delete()
+            saved
+        } catch (_: Exception) {
+            destination.delete()
+            false
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun stageMedia(
+        baseName: String,
+        sourcePath: String?,
+        mime: String?,
+        fallbackSourcePath: String?,
+        fallbackMime: String?,
+    ): StagedMedia? {
+        val source = sourcePath?.let(::File)?.takeIf { it.isFile } ?: return null
+        val resolvedMime =
+            mime?.takeIf { it.isNotBlank() }
+                ?: WaylandClipboardProvider.mimeForName(source.name)
+        val directory = sharedClipboardDirectory()
+        val extension =
+            WaylandClipboardProvider.extensionForMime(resolvedMime).let { extension ->
+                if (extension == "bin") {
+                    source.extension.takeIf { it.isNotBlank() } ?: "bin"
+                } else {
+                    extension
+                }
+            }
+        val destination = File(directory, "$baseName.$extension")
+        if (!copyFileCapped(source, destination)) return null
+        var fallbackFile: File? = null
+        var fallbackOutMime: String? = null
+        if (!resolvedMime.equals("image/png", ignoreCase = true)) {
+            val fallbackDestination = File(directory, "$baseName.png")
+            val candidate = fallbackSourcePath?.let(::File)?.takeIf { it.isFile }
+            if (candidate != null && copyFileCapped(candidate, fallbackDestination)) {
+                fallbackFile = fallbackDestination
+                fallbackOutMime = fallbackMime?.takeIf { it.isNotBlank() } ?: "image/png"
+            } else if (createPngFallback(destination, fallbackDestination)) {
+                fallbackFile = fallbackDestination
+                fallbackOutMime = "image/png"
+            }
+        }
+        return StagedMedia(
+            imagePath = destination.absolutePath,
+            imageMime = resolvedMime,
+            fallbackImagePath = fallbackFile?.absolutePath,
+            fallbackImageMime = fallbackOutMime,
+            guestFileUri =
+                "file://${WaylandRuntimePaths.GUEST_CLIPBOARD_DIRECTORY}/${destination.name}",
+        )
+    }
+
+    private fun existingGuestFile(base: File, relative: String): File? {
+        val canonicalBase = runCatching { base.canonicalFile }.getOrNull() ?: return null
+        val target = runCatching { File(canonicalBase, relative).canonicalFile }.getOrNull()
+            ?: return null
+        val basePath = canonicalBase.path
+        if (target.path != basePath && !target.path.startsWith(basePath + File.separator)) {
+            return null
+        }
+        if (!target.isFile || target.length() <= 0L || target.length() > MAX_CLIPBOARD_BYTES) {
+            return null
+        }
+        return target
+    }
+
+    private fun resolveGuestFileUri(entry: String): File? {
+        val uri = runCatching { Uri.parse(entry) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("file", ignoreCase = true)) return null
+        val path = uri.path ?: return null
+        if (!path.startsWith("/")) return null
+        val runtimePrefix = WaylandRuntimePaths.GUEST_RUNTIME_DIRECTORY + "/"
+        if (path.startsWith(runtimePrefix)) {
+            val relative = path.removePrefix(runtimePrefix)
+            if (relative.isBlank()) return null
+            return existingGuestFile(WaylandRuntimePaths.runtimeDirectory(this), relative)
+        }
+        val relative = path.removePrefix("/")
+        if (relative.isBlank()) return null
+        val candidates = mutableListOf<File>()
+        runCatching { InstalledRootfsResolver.resolve(this, rootfsName) }
+            .getOrNull()
+            ?.let(candidates::add)
+        File(filesDir, "rootfs").listFiles()?.filter { it.isDirectory }?.forEach { directory ->
+            val alreadyIncluded =
+                candidates.any { candidate ->
+                    runCatching { candidate.canonicalPath == directory.canonicalPath }
+                        .getOrDefault(false)
+                }
+            if (!alreadyIncluded) candidates.add(directory)
+        }
+        for (base in candidates) {
+            existingGuestFile(base, relative)?.let { return it }
+        }
+        return null
+    }
+
+    private fun importGuestImageFromUriList(uriList: String?): Pair<File, String>? {
+        if (uriList.isNullOrBlank()) return null
+        for (entry in uriList.split(Regex("\\s+"))) {
+            if (entry.isBlank() || entry.startsWith("#")) continue
+            val file = resolveGuestFileUri(entry) ?: continue
+            val mime = WaylandClipboardProvider.mimeForName(file.name)
+            if (!mime.startsWith("image/")) continue
+            val extension = WaylandClipboardProvider.extensionForMime(mime)
+            val destination = File(clipboardDirectory(), "incoming.$extension")
+            if (copyFileCapped(file, destination)) return destination to mime
+        }
+        return null
+    }
+
+    private fun sendClipboardToWayland(content: ClipboardContent) {
+        clearSharedClipboardMedia()
+        val staged =
+            stageMedia(
+                baseName = "outgoing",
+                sourcePath = content.imagePath,
+                mime = content.imageMime,
+                fallbackSourcePath = null,
+                fallbackMime = null,
+            )
+        val uris =
+            buildList {
+                staged?.let { add(it.guestFileUri) }
+                content.uriList
+                    ?.split(Regex("\\s+"))
+                    ?.filter { it.isNotBlank() && !it.startsWith("#") }
+                    ?.forEach { add(it) }
+            }
+        runtimeService?.waylandSetClipboardContent(
+            content.plain,
+            content.html,
+            uris.takeIf { it.isNotEmpty() }?.joinToString("\r\n"),
+            staged?.imagePath ?: content.imagePath,
+            staged?.imageMime ?: content.imageMime,
+            staged?.fallbackImagePath,
+            staged?.fallbackImageMime,
+        )
+    }
+
     private fun readAndroidClipboardContent(): ClipboardContent {
         val clip = clipboardManager.primaryClip ?: return ClipboardContent(null, null, null, null, null)
         var plain: String? = null
@@ -478,15 +714,18 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
             }
             val uri = item.uri
             if (uri != null) {
-                uris.add(uri.toString())
                 val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
-                if (imagePath == null && mime != null && mime.startsWith("image/")) {
+                val imageUri = mime != null && mime.startsWith("image/")
+                if (imagePath == null && imageUri) {
                     val extension = WaylandClipboardProvider.extensionForMime(mime)
                     val destination = File(clipboardDirectory(), "outgoing.$extension")
                     if (copyUriToFile(uri, destination)) {
                         imagePath = destination.absolutePath
                         imageMime = mime
                     }
+                }
+                if (!imageUri) {
+                    uris.add(uri.toString())
                 }
             }
         }
@@ -519,16 +758,6 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
             }
             true
         }.getOrDefault(false)
-    }
-
-    private fun sendClipboardToWayland(content: ClipboardContent) {
-        runtimeService?.waylandSetClipboardContent(
-            content.plain,
-            content.html,
-            content.uriList,
-            content.imagePath,
-            content.imageMime,
-        )
     }
 
     private fun onAndroidClipboardChanged() {
@@ -658,6 +887,14 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                 resources.displayMetrics,
             )
             .toInt()
+
+    private data class StagedMedia(
+        val imagePath: String,
+        val imageMime: String,
+        val fallbackImagePath: String?,
+        val fallbackImageMime: String?,
+        val guestFileUri: String,
+    )
 
     private data class ClipboardContent(
         val plain: String?,

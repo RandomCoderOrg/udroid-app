@@ -98,7 +98,11 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
 
         void onWaylandTextAction(int action);
 
-        void onWaylandImeContent(String imagePath, String imageMime);
+        void onWaylandImeContent(
+                String imagePath,
+                String imageMime,
+                String fallbackImagePath,
+                String fallbackImageMime);
     }
 
     private static final String[] IME_IMAGE_MIME_TYPES = {
@@ -1117,14 +1121,13 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
                                     destination.delete();
                                     return;
                                 }
-                                File readyFile = destination;
-                                String readyMime = mime;
+                                File png = new File(directory, "ime.png");
+                                png.delete();
                                 if (!"image/png".equalsIgnoreCase(mime)) {
                                     Bitmap bitmap =
                                             BitmapFactory.decodeFile(
                                                     destination.getAbsolutePath());
                                     if (bitmap != null) {
-                                        File png = new File(directory, "ime.png");
                                         boolean saved = false;
                                         try (FileOutputStream out =
                                                 new FileOutputStream(png)) {
@@ -1138,27 +1141,25 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
                                         } finally {
                                             bitmap.recycle();
                                         }
-                                        if (saved) {
-                                            readyFile = png;
-                                            readyMime = "image/png";
-                                            destination.delete();
-                                        } else {
-                                            png.delete();
-                                        }
+                                        if (!saved) png.delete();
                                     }
                                 }
-                                final File finalFile = readyFile;
-                                final String finalMime = readyMime;
+                                final boolean hasPngFallback = png.isFile();
                                 post(
                                         () -> {
                                             if (listener != null) {
                                                 listener.onWaylandImeContent(
-                                                        finalFile.getAbsolutePath(),
-                                                        finalMime);
+                                                        destination.getAbsolutePath(),
+                                                        mime,
+                                                        hasPngFallback
+                                                                ? png.getAbsolutePath()
+                                                                : null,
+                                                        hasPngFallback ? "image/png" : null);
                                             }
                                         });
                             } catch (Exception error) {
                                 destination.delete();
+                                new File(directory, "ime.png").delete();
                                 Log.w("uDroid-Wayland", "IME content read failed", error);
                             } finally {
                                 if (permissionRequested) {

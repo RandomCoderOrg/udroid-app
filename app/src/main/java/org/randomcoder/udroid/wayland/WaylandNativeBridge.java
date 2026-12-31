@@ -175,7 +175,13 @@ final class WaylandNativeBridge {
     static native void nativeGestureHoldEnd(boolean cancelled);
 
     static native void nativeSetClipboardContent(
-            String plain, String html, String uriList, String imagePath, String imageMime);
+            String plain,
+            String html,
+            String uriList,
+            String imagePath,
+            String imageMime,
+            String fallbackImagePath,
+            String fallbackImageMime);
 
     static native void nativeTextInputCommit(String text);
 

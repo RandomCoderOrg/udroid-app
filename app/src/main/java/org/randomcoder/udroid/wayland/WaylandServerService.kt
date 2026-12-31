@@ -300,6 +300,13 @@ class WaylandServerService : Service() {
         val westonConfig = File(runtime, "weston.ini")
         westonConfig.writeText("[shell]\nbackground-color=0xff1e4f8a\n")
         Os.chmod(westonConfig.absolutePath, 0x180) // 0600
+        val clipboard =
+            File(runtime, WaylandRuntimePaths.CLIPBOARD_DIRECTORY)
+        clipboard.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+        check(clipboard.isDirectory || clipboard.mkdirs()) {
+            "Could not create the shared clipboard directory"
+        }
+        Os.chmod(clipboard.absolutePath, 0x1c0) // 0700
         val socket = File(runtime, WaylandRuntimePaths.SOCKET_NAME)
         if (socket.exists() && !socket.delete()) {
             error("Could not remove the stale Wayland socket")
@@ -549,6 +556,8 @@ class WaylandServerService : Service() {
             data.getString(WaylandServerProtocol.KEY_URI_LIST),
             data.getString(WaylandServerProtocol.KEY_IMAGE_PATH),
             data.getString(WaylandServerProtocol.KEY_IMAGE_MIME),
+            data.getString(WaylandServerProtocol.KEY_FALLBACK_IMAGE_PATH),
+            data.getString(WaylandServerProtocol.KEY_FALLBACK_IMAGE_MIME),
         )
     }
 

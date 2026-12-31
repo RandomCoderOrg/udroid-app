@@ -18,7 +18,10 @@ struct udroid_clipboard_data *udroid_clipboard_data_create(
 	const char *uri_list,
 	const void *image,
 	size_t image_len,
-	const char *image_mime);
+	const char *image_mime,
+	const void *fallback_image,
+	size_t fallback_image_len,
+	const char *fallback_image_mime);
 void udroid_clipboard_data_ref(struct udroid_clipboard_data *data);
 void udroid_clipboard_data_unref(struct udroid_clipboard_data *data);
 size_t udroid_clipboard_data_format_count(const struct udroid_clipboard_data *data);
@@ -35,7 +38,10 @@ void udroid_clipboard_set_android_content(
 	const char *uri_list,
 	const void *image,
 	size_t image_len,
-	const char *image_mime);
+	const char *image_mime,
+	const void *fallback_image,
+	size_t fallback_image_len,
+	const char *fallback_image_mime);
 void udroid_clipboard_capture(struct wl_array *mime_types,
 			      udroid_clipboard_send_fn send, void *owner);
 

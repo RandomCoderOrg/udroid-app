@@ -295,6 +295,8 @@ class WaylandServerController(
         uriList: String?,
         imagePath: String?,
         imageMime: String?,
+        fallbackImagePath: String? = null,
+        fallbackImageMime: String? = null,
     ) {
         sendMessage(WaylandServerProtocol.MESSAGE_CLIPBOARD_SET) {
             putString(WaylandServerProtocol.KEY_TEXT, plain)
@@ -302,6 +304,8 @@ class WaylandServerController(
             putString(WaylandServerProtocol.KEY_URI_LIST, uriList)
             putString(WaylandServerProtocol.KEY_IMAGE_PATH, imagePath)
             putString(WaylandServerProtocol.KEY_IMAGE_MIME, imageMime)
+            putString(WaylandServerProtocol.KEY_FALLBACK_IMAGE_PATH, fallbackImagePath)
+            putString(WaylandServerProtocol.KEY_FALLBACK_IMAGE_MIME, fallbackImageMime)
         }
     }
 

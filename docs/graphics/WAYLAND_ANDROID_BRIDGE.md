@@ -77,7 +77,7 @@ Not in this checkpoint:
 | Cursor shape | `wp_cursor_shape_manager_v1` (v2) | `wp_cursor_shape_device_v1.set_shape` -> host overlay shape | Implemented in `tools/wayland-embed/cursor_shape.c` |
 | Cursor visibility | Weston pointer cursor hook | `wl_pointer.set_cursor` client sprite visibility -> hide host overlay | Implemented via minimal Weston patch hook |
 | Text input / IME | `zwp_text_input_v3` (manager v2) + v1 | Android `InputConnection`, `EditorInfo`, `InputMethodManager` | Implemented; preedit hints/cursor, UTF-8 delete, actions, panel hints |
-| Rich clipboard | `wl_data_device` selection | `ClipboardManager`/`ClipData`; plain, HTML, URI list, image | Implemented both directions; async pipe capture; image via app-cache path |
+| Rich clipboard | `wl_data_device` selection | `ClipboardManager`/`ClipData`; plain, HTML, URI list, image | Implemented both directions; async pipe capture; media via app cache + shared `/tmp/udroid-wayland/clipboard` URI files |
 | Primary selection | `zwp_primary_selection_unstable_v1` | Keyboard-focus offer delivery; mirrors Android clipboard | Implemented in `tools/wayland-embed/primary_selection.c` |
 | Dynamic resize/rotation | `wl_output` mode + `weston_output_mode_set_native` | `Surface` size change -> output mode switch, Pixman renderbuffer recreate | Implemented; compositor PID survives rotation |
 | Surface detach/reattach | Android `Surface` lifecycle | `surfaceDestroyed` detaches `ANativeWindow`; `surfaceCreated/Changed` reattaches and resizes | Implemented in earlier checkpoint |
@@ -148,7 +148,11 @@ boundary (`jstring_to_utf8`/`utf8_to_jstring`), avoiding modified-UTF-8 limits
 for emoji/non-BMP text. Clipboard image bytes are not passed through Binder:
 the service/activity exchange a path in the app cache
 (`cacheDir/wayland-clipboard/`) and native code reads or writes the image file
-directly (8 MiB cap per clipboard transfer).
+directly (8 MiB cap per clipboard transfer). Media being published to guest
+clients is also staged in the Wayland runtime directory at
+`files/runtime/wayland/clipboard/` (mounted in the guest as
+`/tmp/udroid-wayland/clipboard/`), so `text/uri-list` can point at the real
+file on disk and preserve original animated formats such as GIF.
 
 ## Probing and implementation record
 
@@ -295,16 +299,20 @@ directly (8 MiB cap per clipboard transfer).
     `image/gif`, `image/webp`, and `image/*` so Gboard enables its image/GIF
     picker instead of showing "This app does not support Images here".
   - `WaylandInputConnection.commitContent` requests temporary URI read
-    permission when flagged, copies the image to `cache/wayland-clipboard/
-    ime.<ext>` (8 MiB cap) on a background thread, then publishes it as a
-    Wayland clipboard selection and synthesizes `Ctrl+V` (evdev Ctrl+V) to the
-    focused client. Wayland text-input v3 has no binary commit event, so this
-    paste emulation lets clipboard-aware editors (e.g. Zim/GTK text views)
-    insert the image/GIF inline. Non-PNG IME images (GIF/WebP/JPEG) are also
-    decoded with Android `BitmapFactory` and saved as `ime.png` so Chromium/
-    Electron clients such as Obsidian, which request `image/png` from the
-    clipboard, can paste them; the clipboard path delivers the first frame as
-    a static PNG.
+    permission when flagged, copies the raw image to
+    `cache/wayland-clipboard/ime.<ext>` (8 MiB cap) on a background thread,
+    then publishes it as a Wayland clipboard selection and synthesizes
+    `Ctrl+V` (evdev Ctrl+V) to the focused client. Wayland text-input v3 has
+    no binary commit event, so this paste emulation lets clipboard-aware
+    editors insert media inline. The activity stages the raw file into
+    `files/runtime/wayland/clipboard/ime.<ext>` and offers a guest-readable
+    `text/uri-list` (`file:///tmp/udroid-wayland/clipboard/ime.<ext>`) plus
+    the original raw MIME (for example `image/gif`), preserving animated
+    formats. Non-PNG IME images (GIF/WebP/JPEG) are also decoded with Android
+    `BitmapFactory` and saved as `ime.png` as a static first-frame PNG
+    fallback; clients that only accept `image/png` still work, while
+    file-URI-aware clients (Obsidian/Chromium, GTK file paste) can copy the
+    raw animated GIF into their document.
 - v1 support: `preedit_styling`, `preedit_cursor` (byte index),
   `preedit_string`, `commit_string`, `delete_surrounding_text`, `keysym`
   (Return for action). `weston-editor` validates the v1 path.
@@ -376,28 +384,51 @@ directly (8 MiB cap per clipboard transfer).
   - `WaylandServerService` writes image bytes to
     `cacheDir/wayland-clipboard/incoming.<ext>` on its I/O executor and sends
     the file path (not the bytes) over Binder to the activity.
+  - `WaylandSessionActivity` also resolves image `file://` entries in the
+    captured URI list against the active rootfs (falling back to sibling
+    installed rootfs directories, useful when a guest was launched manually)
+    or shared Wayland runtime directory and copies the original file into
+    `cacheDir/wayland-clipboard/incoming.<ext>` (8 MiB cap). This lets a guest
+    file copy (`text/uri-list` only, or URI list + static preview bytes)
+    preserve the raw animated GIF/WebP rather than degrading to a rendered
+    image.
   - `WaylandSessionActivity` builds a `ClipData` containing plain text + HTML
     in the first item, content-scheme URIs as URI items, and the image as a
-    `content://<app>.waylandclipboard/incoming.<ext>` item.
+    `content://<app>.waylandclipboard/incoming.<ext>` item with its raw MIME
+    (`image/gif`, `image/png`, etc.).
   - `WaylandClipboardProvider` is read-only, non-exported, and
     `grantUriPermissions="true"`. The Android `ClipboardService` grants
     temporary read permission to the pasting app when it calls
     `getPrimaryClip`, matching the standard `FileProvider` clipboard pattern.
-    Non-`content://` guest URI-list entries (e.g. `file:///tmp/...`) are not
-    placed in `ClipData` because Android rejects `file://` exposure; the text
-    formats are still delivered.
+  - Non-`content://` guest URI-list entries (e.g. `file:///tmp/...`) are not
+    placed in `ClipData` because Android rejects `file://` exposure; image files
+    are imported as image items as described above, and text formats are still
+    delivered.
 - **Android -> guest**:
-  - `WaylandSessionActivity` listens to `ClipboardManager` changes, reads all
-    items (plain, HTML, URIs, and an `image/*` content URI), resolves image
-    bytes into `cacheDir/wayland-clipboard/outgoing.<ext>` (8 MiB cap), and
-    sends strings + path via Binder to the service.
-  - `nativeSetClipboardContent` reads the image path directly (8 MiB cap) and
-    enqueues a clipboard event. Native creates an immutable
-    `udroid_clipboard_data` with all offered formats and a synthetic
-    `host_clipboard_source` (accept/send/cancel callbacks, destroy signal,
-    MIME array) installed with `weston_seat_set_selection` using the next
-    display serial. A receiving client's `send` writes the stored bytes into
-    the passed fd.
+  - `WaylandSessionActivity` listens to `ClipboardManager` changes (and
+    re-checks the clipboard when the activity regains window focus), reads all
+    items (plain, HTML, URIs, and an `image/*` content URI), resolves the raw
+    image bytes into `cacheDir/wayland-clipboard/outgoing.<ext>` (8 MiB cap),
+    and sends strings + paths via Binder to the service.
+  - When media is present, the activity clears and stages it in
+    `files/runtime/wayland/clipboard/outgoing.<ext>` (shared to the guest at
+    `/tmp/udroid-wayland/clipboard/outgoing.<ext>`), generates a first-frame
+    PNG fallback (`outgoing.png`) for non-PNG media, and publishes a guest
+    `text/uri-list` containing
+    `file:///tmp/udroid-wayland/clipboard/outgoing.<ext>`.
+  - `nativeSetClipboardContent` reads the raw image path and optional fallback
+    image path directly (8 MiB cap each) and enqueues a clipboard event.
+    Native creates an immutable `udroid_clipboard_data` with all offered
+    formats (plain/HTML/URI list, raw image MIME, and fallback `image/png`)
+    and a synthetic `host_clipboard_source` (accept/send/cancel callbacks,
+    destroy signal, MIME array) installed with `weston_seat_set_selection`
+    using the next display serial. A receiving client's `send` writes the
+    stored bytes into the passed fd.
+  - The shared clipboard directory is created/cleaned on compositor start and
+    cleared whenever a new Android selection is staged, so stale URI targets
+    do not linger. The Wayland runtime mount
+    (`files/runtime/wayland` -> `/tmp/udroid-wayland`) is what makes the file
+    URIs readable inside PRoot guests.
   - Echo suppression uses a content signature (text/HTML/URI/image MIME and
     content hash) in the activity plus a short suppression window after
     applying guest-originated changes.
@@ -462,22 +493,49 @@ directly (8 MiB cap per clipboard transfer).
   (extracted, Electron/Wayland with `--no-sandbox --disable-gpu
   --disable-dev-shm-usage --password-store=basic --force-device-scale-factor=1.0`,
   software rendering) runs fullscreen in the embedded compositor with a
-  preconfigured vault. Typing via Gboard/evdev keys, pasting an
-  `image/png` selection (from `wl-copy --type image/png`), and inserting a
-  Gboard GIF after the PNG fallback all created inline images under
-  `Vault/Pasted image *.png` and updated `Welcome.md`. Chromium requests
-  `image/png` from the Wayland clipboard, so raw `image/gif` clipboard offers
-  alone were ignored by Obsidian until the IME bridge transcoded to PNG.
+  preconfigured vault. Typing via Gboard/evdev keys and pasting media both
+  work; the final media verification used a 31,945-byte, 220x220, 16-frame
+  animated GIF (`sha256
+  fbac0246b503224df23afcabf0b7645e2f9372a871e763b7a26dfeafcbc9743d`):
+  - **Gboard GIF picker -> Obsidian**: selection wrote raw
+    `cache/wayland-clipboard/ime.gif`, staged `clipboard/ime.gif` +
+    `clipboard/ime.png`, offered `text/uri-list`, `image/gif`, and `image/png`,
+    and synthetic `Ctrl+V` made Obsidian copy the raw GIF to
+    `Vault/ime 1.gif` (identical SHA-256, 16 frames) and insert
+    `![[ime 1.gif]]`. Reading view animated it (2,167 changed pixels in the
+    GIF region between two screenshots 1s apart).
+  - **Android clipboard `content://` GIF -> guest**: probe app set a
+    `ClipData` image/gif URI; the activity staged `outgoing.gif` (raw 31,945
+    bytes) and `outgoing.png` (27,048-byte first-frame fallback). Guest
+    `wl-paste` saw `text/uri-list` =
+    `file:///tmp/udroid-wayland/clipboard/outgoing.gif`, `image/gif` =
+    31,945 bytes, and `image/png` = 27,048 bytes. Ctrl+V in Obsidian created
+    `Vault/outgoing.gif` (identical raw 16-frame GIF).
+  - **Guest image/GIF -> Android**: Alpine `wl-copy --type image/gif` (raw
+    31,945 bytes) produced `cache/wayland-clipboard/incoming.gif`, and a
+    clipboard reader app saw MIME `image/gif,text/uri-list` with
+    `content://org.randomcoder.udroid.dev.waylandclipboard/incoming.gif`
+    returning the identical 31,945-byte SHA-256. A guest URI-list-only copy
+    of `file:///root/ime.gif` was imported via the rootfs file path and
+    produced the same Android clipboard result.
+  - Plain text still round-trips both ways; refocusing the activity also
+    re-syncs Android clipboard changes that happened while it was paused.
 
 **Known limitations**
 
 - Drag-and-drop is not implemented (`start_drag` / Android `DragEvent`).
-- File paths from guest URI lists are not translated into Android storage
-  URIs; only `content://` URIs are kept as URI items. Plain/HTML clipboard
-  content remains available.
-- Clipboard images are limited to 8 MiB and to formats Android can resolve via
-  `ContentResolver`; clipboard cache files are overwritten per direction and
-  not garbage-collected beyond app cache cleanup.
+- Guest URI-list `file://` entries are imported for image files (so media
+  preserves original bytes/animation); arbitrary non-image guest files are not
+  yet translated into Android storage URIs. Plain/HTML clipboard content
+  remains available.
+- Clipboard images are limited to 8 MiB per transfer and to formats Android
+  can decode for the PNG fallback (`BitmapFactory`); the shared media files are
+  overwritten/cleared per selection, and app cache files rely on Android cache
+  cleanup.
+- Animated content is preserved only when the receiving client reads the
+  `text/uri-list` file URI (or raw image MIME without re-encoding); fallback
+  `image/png` offers intentionally carry the first frame for clients that
+  cannot consume animated formats.
 - Primary selection is only offered to the keyboard-focused client, per
   protocol; unfocused CLI tools such as `wl-paste --primary` correctly report
   no selection.

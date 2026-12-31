@@ -87,7 +87,8 @@ Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGestureHoldEnd(
 JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeSetClipboardContent(
 	JNIEnv *env, jclass clazz, jstring plain, jstring html,
-	jstring uri_list, jstring image_path, jstring image_mime);
+	jstring uri_list, jstring image_path, jstring image_mime,
+	jstring fallback_image_path, jstring fallback_image_mime);
 JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativePointerButton(
 	JNIEnv *env, jclass clazz, jint button, jboolean pressed);
@@ -175,8 +176,11 @@ struct udroid_input_event {
 	char *text2;
 	char *text3;
 	char *text4;
+	char *text5;
 	unsigned char *image;
 	size_t image_len;
+	unsigned char *fallback_image;
+	size_t fallback_image_len;
 	ANativeWindow *window;
 	int width;
 	int height;
@@ -540,7 +544,9 @@ destroy_event_payload(const struct udroid_input_event *event)
 	free(event->text2);
 	free(event->text3);
 	free(event->text4);
+	free(event->text5);
 	free(event->image);
+	free(event->fallback_image);
 	if (event->window)
 		ANativeWindow_release(event->window);
 }
@@ -665,7 +671,9 @@ input_source_handler(int fd, uint32_t mask, void *data)
 		case UDROID_INPUT_CLIPBOARD_SET:
 			udroid_clipboard_set_android_content(
 				event.text, event.text2, event.text3,
-				event.image, event.image_len, event.text4);
+				event.image, event.image_len, event.text4,
+				event.fallback_image, event.fallback_image_len,
+				event.text5);
 			break;
 		case UDROID_INPUT_UPDATE_SURFACE:
 			udroid_android_backend_update_surface(
@@ -1377,7 +1385,8 @@ Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGestureHoldEnd(
 JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeSetClipboardContent(
 	JNIEnv *env, jclass clazz, jstring plain, jstring html,
-	jstring uri_list, jstring image_path, jstring image_mime)
+	jstring uri_list, jstring image_path, jstring image_mime,
+	jstring fallback_image_path, jstring fallback_image_mime)
 {
 	struct udroid_input_event event = { 0 };
 	char *path;
@@ -1388,9 +1397,16 @@ Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeSetClipboardConten
 	event.text2 = jstring_to_utf8_opt(env, html);
 	event.text3 = jstring_to_utf8_opt(env, uri_list);
 	event.text4 = jstring_to_utf8_opt(env, image_mime);
+	event.text5 = jstring_to_utf8_opt(env, fallback_image_mime);
 	path = jstring_to_utf8_opt(env, image_path);
 	if (path) {
 		event.image = read_file_bytes(path, &event.image_len);
+		free(path);
+	}
+	path = jstring_to_utf8_opt(env, fallback_image_path);
+	if (path) {
+		event.fallback_image =
+			read_file_bytes(path, &event.fallback_image_len);
 		free(path);
 	}
 	enqueue_input_event(&event);

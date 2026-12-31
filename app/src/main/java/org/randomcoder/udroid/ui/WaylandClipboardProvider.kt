@@ -59,6 +59,8 @@ class WaylandClipboardProvider : ContentProvider() {
                 "jpg", "jpeg" -> "image/jpeg"
                 "webp" -> "image/webp"
                 "gif" -> "image/gif"
+                "bmp" -> "image/bmp"
+                "svg" -> "image/svg+xml"
                 else -> "application/octet-stream"
             }
 
@@ -68,6 +70,8 @@ class WaylandClipboardProvider : ContentProvider() {
                 "image/jpeg", "image/jpg" -> "jpg"
                 "image/webp" -> "webp"
                 "image/gif" -> "gif"
+                "image/bmp" -> "bmp"
+                "image/svg+xml" -> "svg"
                 else -> "bin"
             }
     }

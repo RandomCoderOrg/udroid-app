@@ -22,7 +22,7 @@
 #define MAX_CLIPBOARD_BYTES (8 * 1024 * 1024)
 #define CLIPBOARD_TIMEOUT_MS 3000
 
-#define MAX_FORMATS 8
+#define MAX_FORMATS 12
 #define MAX_CAPTURE_TRANSFERS 4
 
 enum capture_kind {
@@ -148,15 +148,21 @@ udroid_clipboard_data_create(
 	const char *uri_list,
 	const void *image,
 	size_t image_len,
-	const char *image_mime)
+	const char *image_mime,
+	const void *fallback_image,
+	size_t fallback_image_len,
+	const char *fallback_image_mime)
 {
 	struct udroid_clipboard_data *data;
 	size_t plain_len = plain ? strlen(plain) : 0;
 	size_t html_len = html ? strlen(html) : 0;
 	size_t uri_len = uri_list ? strlen(uri_list) : 0;
+	bool has_image = image_len > 0 && image_mime && *image_mime;
+	bool has_fallback = fallback_image_len > 0 && fallback_image_mime &&
+			    *fallback_image_mime;
 
 	if (plain_len == 0 && html_len == 0 && uri_len == 0 &&
-	    (image_len == 0 || !image_mime || !*image_mime))
+	    !has_image && !has_fallback)
 		return NULL;
 
 	data = xzalloc(sizeof(*data));
@@ -176,8 +182,12 @@ udroid_clipboard_data_create(
 	}
 	if (uri_len > 0)
 		data_add_format(data, "text/uri-list", uri_list, uri_len);
-	if (image_len > 0 && image_mime && *image_mime)
+	if (has_image)
 		data_add_format(data, image_mime, image, image_len);
+	if (has_fallback &&
+	    (!has_image || strcasecmp(image_mime, fallback_image_mime) != 0))
+		data_add_format(data, fallback_image_mime, fallback_image,
+				fallback_image_len);
 	return data;
 }
 
@@ -797,7 +807,10 @@ udroid_clipboard_set_android_content(
 	const char *uri_list,
 	const void *image,
 	size_t image_len,
-	const char *image_mime)
+	const char *image_mime,
+	const void *fallback_image,
+	size_t fallback_image_len,
+	const char *fallback_image_mime)
 {
 	struct udroid_clipboard_data *data;
 	struct host_clipboard_source *source;
@@ -808,7 +821,9 @@ udroid_clipboard_set_android_content(
 	if (!seat)
 		return;
 	data = udroid_clipboard_data_create(plain, html, uri_list, image,
-					    image_len, image_mime);
+					    image_len, image_mime,
+					    fallback_image, fallback_image_len,
+					    fallback_image_mime);
 	udroid_primary_selection_set_host_content(data);
 	if (!data) {
 		/* Publish an empty compositor-owned source instead of a NULL

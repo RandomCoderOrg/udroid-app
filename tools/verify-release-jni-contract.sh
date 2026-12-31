@@ -74,7 +74,7 @@ required_symbols=(
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeGesturePinchEnd(boolean)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeGestureHoldBegin(int)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeGestureHoldEnd(boolean)"
-    "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeSetClipboardContent(java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeSetClipboardContent(java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeTextInputCommit(java.lang.String)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeTextInputPreedit(java.lang.String,int)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeTextInputDelete(int,int)"
