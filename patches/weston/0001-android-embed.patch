@@ -32,9 +32,9 @@ diff --git a/libweston/backend-headless/meson.build b/libweston/backend-headless
  	subdir_done()
  endif
 diff --git a/libweston/input.c b/libweston/input.c
---- a/libweston/input.c	2026-12-31 10:22:58
-+++ b/libweston/input.c	2026-12-31 10:25:57
-@@ -34,7 +34,12 @@
+--- a/libweston/input.c
++++ b/libweston/input.c
+@@ -34,10 +34,18 @@
  #include <sys/mman.h>
  #include <assert.h>
  #include <unistd.h>
@@ -47,6 +47,42 @@ diff --git a/libweston/input.c b/libweston/input.c
  #include <fcntl.h>
  #include <limits.h>
  #include <errno.h>
++#ifdef __ANDROID__
++extern void udroid_pointer_cursor_changed(void *pointer, bool visible);
++#endif
+ #include <linux/input.h>
+ 
+ #include "shared/helpers.h"
+@@ -1234,6 +1242,9 @@
+ 	weston_surface_set_label_func(surface, NULL);
+ 	weston_view_destroy(pointer->sprite);
+ 	pointer->sprite = NULL;
++#ifdef __ANDROID__
++	udroid_pointer_cursor_changed(pointer, false);
++#endif
+ }
+ 
+ static void
+@@ -1244,6 +1255,9 @@
+ 			     sprite_destroy_listener);
+ 
+ 	pointer->sprite = NULL;
++#ifdef __ANDROID__
++	udroid_pointer_cursor_changed(pointer, false);
++#endif
+ }
+ 
+ static void
+@@ -3581,6 +3595,9 @@
+ 		weston_surface_set_label_func(surface,
+ 					    pointer_cursor_surface_get_label);
+ 		pointer->sprite = weston_view_create(surface);
++#ifdef __ANDROID__
++		udroid_pointer_cursor_changed(pointer, true);
++#endif
+ 	}
+ 
+ 	pointer->hotspot = weston_coord_surface(x, y, surface);
 diff --git a/libweston/meson.build b/libweston/meson.build
 --- a/libweston/meson.build	2026-12-31 10:22:58
 +++ b/libweston/meson.build	2026-12-31 10:25:57

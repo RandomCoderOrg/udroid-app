@@ -755,16 +755,84 @@ class RuntimeSupervisorService : Service() {
         waylandController.pointerMotionAbsolute(x, y)
     }
 
-    fun waylandPointerAxis(dx: Double, dy: Double) {
-        waylandController.pointerAxis(dx, dy)
+    fun waylandPointerAxis(
+        dx: Double,
+        dy: Double,
+        source: Int,
+        discreteX: Boolean,
+        stepsX: Int,
+        discreteY: Boolean,
+        stepsY: Int,
+    ) {
+        waylandController.pointerAxis(
+            dx,
+            dy,
+            source,
+            discreteX,
+            stepsX,
+            discreteY,
+            stepsY,
+        )
+    }
+
+    fun waylandTouchDown(x: Double, y: Double, pointerId: Int) {
+        waylandController.touchDown(x, y, pointerId)
+    }
+
+    fun waylandTouchMotion(x: Double, y: Double, pointerId: Int) {
+        waylandController.touchMotion(x, y, pointerId)
+    }
+
+    fun waylandTouchUp(pointerId: Int) {
+        waylandController.touchUp(pointerId)
+    }
+
+    fun waylandTouchFrame() {
+        waylandController.touchFrame()
+    }
+
+    fun waylandTouchCancel() {
+        waylandController.touchCancel()
+    }
+
+    fun waylandGestureSwipeBegin(fingers: Int) {
+        waylandController.gestureSwipeBegin(fingers)
+    }
+
+    fun waylandGestureSwipeUpdate(dx: Double, dy: Double) {
+        waylandController.gestureSwipeUpdate(dx, dy)
+    }
+
+    fun waylandGestureSwipeEnd(cancelled: Boolean) {
+        waylandController.gestureSwipeEnd(cancelled)
+    }
+
+    fun waylandGesturePinchBegin(fingers: Int) {
+        waylandController.gesturePinchBegin(fingers)
+    }
+
+    fun waylandGesturePinchUpdate(dx: Double, dy: Double, scale: Double, rotation: Double) {
+        waylandController.gesturePinchUpdate(dx, dy, scale, rotation)
+    }
+
+    fun waylandGesturePinchEnd(cancelled: Boolean) {
+        waylandController.gesturePinchEnd(cancelled)
+    }
+
+    fun waylandGestureHoldBegin(fingers: Int) {
+        waylandController.gestureHoldBegin(fingers)
+    }
+
+    fun waylandGestureHoldEnd(cancelled: Boolean) {
+        waylandController.gestureHoldEnd(cancelled)
     }
 
     fun waylandTextCommit(text: String) {
         waylandController.textCommit(text)
     }
 
-    fun waylandTextPreedit(text: String) {
-        waylandController.textPreedit(text)
+    fun waylandTextPreedit(text: String, cursorBytes: Int) {
+        waylandController.textPreedit(text, cursorBytes)
     }
 
     fun waylandTextDelete(beforeLength: Int, afterLength: Int) {
@@ -775,8 +843,14 @@ class RuntimeSupervisorService : Service() {
         waylandController.textAction(action)
     }
 
-    fun waylandSetClipboardText(text: String) {
-        waylandController.setClipboardText(text)
+    fun waylandSetClipboardContent(
+        plain: String?,
+        html: String?,
+        uriList: String?,
+        imagePath: String?,
+        imageMime: String?,
+    ) {
+        waylandController.setClipboardContent(plain, html, uriList, imagePath, imageMime)
     }
 
     fun waylandPointerButton(button: Int, pressed: Boolean) {

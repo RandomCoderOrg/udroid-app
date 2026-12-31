@@ -1,7 +1,7 @@
 package org.randomcoder.udroid.wayland
 
 internal object WaylandServerProtocol {
-    const val VERSION = 2
+    const val VERSION = 3
 
     const val MESSAGE_START = 1
     const val MESSAGE_STOP = 2
@@ -19,6 +19,19 @@ internal object WaylandServerProtocol {
     const val MESSAGE_TEXT_ACTION = 14
     const val MESSAGE_CLIPBOARD_SET = 15
     const val MESSAGE_EVENT = 16
+    const val MESSAGE_TOUCH_DOWN = 17
+    const val MESSAGE_TOUCH_MOTION = 18
+    const val MESSAGE_TOUCH_UP = 19
+    const val MESSAGE_TOUCH_FRAME = 20
+    const val MESSAGE_TOUCH_CANCEL = 21
+    const val MESSAGE_GESTURE_SWIPE_BEGIN = 22
+    const val MESSAGE_GESTURE_SWIPE_UPDATE = 23
+    const val MESSAGE_GESTURE_SWIPE_END = 24
+    const val MESSAGE_GESTURE_PINCH_BEGIN = 25
+    const val MESSAGE_GESTURE_PINCH_UPDATE = 26
+    const val MESSAGE_GESTURE_PINCH_END = 27
+    const val MESSAGE_GESTURE_HOLD_BEGIN = 28
+    const val MESSAGE_GESTURE_HOLD_END = 29
 
     const val KEY_RUNTIME_DIRECTORY = "runtime-directory"
     const val KEY_XKB_ROOT = "xkb-root"
@@ -36,17 +49,33 @@ internal object WaylandServerProtocol {
     const val KEY_Y = "y"
     const val KEY_AXIS_X = "axis-x"
     const val KEY_AXIS_Y = "axis-y"
+    const val KEY_SOURCE = "source"
+    const val KEY_DISCRETE_X = "discrete-x"
+    const val KEY_DISCRETE_Y = "discrete-y"
+    const val KEY_STEPS_X = "steps-x"
+    const val KEY_STEPS_Y = "steps-y"
     const val KEY_BUTTON = "button"
     const val KEY_PRESSED = "pressed"
     const val KEY_KEYCODE = "keycode"
+    const val KEY_POINTER_ID = "pointer-id"
+    const val KEY_FINGERS = "fingers"
+    const val KEY_CANCELLED = "cancelled"
+    const val KEY_SCALE = "scale"
+    const val KEY_ROTATION = "rotation"
     const val KEY_TEXT = "text"
+    const val KEY_HTML = "html"
+    const val KEY_URI_LIST = "uri-list"
+    const val KEY_IMAGE_PATH = "image-path"
+    const val KEY_IMAGE_MIME = "image-mime"
     const val KEY_BEFORE_LENGTH = "before-length"
     const val KEY_AFTER_LENGTH = "after-length"
     const val KEY_ACTION = "action"
+    const val KEY_CURSOR_BYTES = "cursor-bytes"
     const val KEY_EVENT_TYPE = "event-type"
     const val KEY_ENABLED = "enabled"
     const val KEY_CONTENT_HINT = "content-hint"
     const val KEY_CONTENT_PURPOSE = "content-purpose"
+    const val KEY_AVAILABLE_ACTIONS = "available-actions"
     const val KEY_SURROUNDING_TEXT = "surrounding-text"
     const val KEY_CURSOR = "cursor"
     const val KEY_ANCHOR = "anchor"
@@ -54,6 +83,9 @@ internal object WaylandServerProtocol {
     const val KEY_CURSOR_Y = "cursor-y"
     const val KEY_CURSOR_WIDTH = "cursor-width"
     const val KEY_CURSOR_HEIGHT = "cursor-height"
+    const val KEY_SHOW = "show"
+    const val KEY_VISIBLE = "visible"
+    const val KEY_SHAPE = "shape"
 
     const val STATE_STARTING = "starting"
     const val STATE_READY = "ready"
@@ -61,5 +93,13 @@ internal object WaylandServerProtocol {
     const val STATE_STOPPING = "stopping"
 
     const val EVENT_TEXT_INPUT_STATE = "text-input-state"
-    const val EVENT_CLIPBOARD_TEXT = "clipboard-text"
+    const val EVENT_TEXT_INPUT_PANEL = "text-input-panel"
+    const val EVENT_CLIPBOARD_CONTENT = "clipboard-content"
+    const val EVENT_CURSOR_VISIBLE = "cursor-visible"
+    const val EVENT_CURSOR_SHAPE = "cursor-shape"
+
+    const val AXIS_SOURCE_WHEEL = 0
+    const val AXIS_SOURCE_FINGER = 1
+    const val AXIS_SOURCE_CONTINUOUS = 2
+    const val AXIS_SOURCE_WHEEL_TILT = 3
 }

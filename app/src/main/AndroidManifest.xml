@@ -141,6 +141,12 @@
             android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:exported="false"
             android:theme="@style/Theme.Udroid" />
+
+        <provider
+            android:name=".ui.WaylandClipboardProvider"
+            android:authorities="${applicationId}.waylandclipboard"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 
 </manifest>

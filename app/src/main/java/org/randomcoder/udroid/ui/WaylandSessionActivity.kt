@@ -1,16 +1,17 @@
 package org.randomcoder.udroid.ui
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.Surface
@@ -25,12 +26,14 @@ import androidx.activity.OnBackPressedCallback
 import org.randomcoder.udroid.runtime.RuntimeSupervisorService
 import org.randomcoder.udroid.wayland.WaylandDisplayView
 import org.randomcoder.udroid.wayland.WaylandEventListener
+import java.io.File
 
 class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private lateinit var displayView: WaylandDisplayView
     private lateinit var statusView: TextView
     private lateinit var modeButton: Button
-    private lateinit var cursorView: View
+    private lateinit var keysButton: Button
+    private lateinit var cursorView: WaylandCursorOverlayView
     private var cursorSize = 0
     private lateinit var clipboardManager: ClipboardManager
     private var runtimeService: RuntimeSupervisorService? = null
@@ -42,7 +45,14 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private var startRequested = false
     private var waylandReady = false
     private var waylandRuntimePath: String = ""
-    private var lastClipboardText: String? = null
+    private var lastClipboardSignature: Int? = null
+    private var suppressClipboardUntil = 0L
+
+    private var pointerOverlayX = 0.0
+    private var pointerOverlayY = 0.0
+    private var pointerPositionVisible = false
+    private var clientCursorVisible = false
+    private var cursorShape = 1
 
     private val clipboardListener =
         ClipboardManager.OnPrimaryClipChangedListener { onAndroidClipboardChanged() }
@@ -81,7 +91,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                 }
             },
         )
-        cursorSize = dp(22)
+        cursorSize = dp(28)
         val container = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         displayView = WaylandDisplayView(this)
         container.addView(
@@ -92,22 +102,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
             ),
         )
         cursorView =
-            View(this).apply {
-                background =
-                    LayerDrawable(
-                        arrayOf(
-                            GradientDrawable().apply {
-                                shape = GradientDrawable.OVAL
-                                setColor(Color.TRANSPARENT)
-                                setStroke(dp(3).coerceAtLeast(2), Color.argb(170, 0, 0, 0))
-                            },
-                            GradientDrawable().apply {
-                                shape = GradientDrawable.OVAL
-                                setColor(Color.TRANSPARENT)
-                                setStroke(dp(1).coerceAtLeast(1), Color.argb(220, 255, 255, 255))
-                            },
-                        ),
-                    )
+            WaylandCursorOverlayView(this).apply {
                 visibility = View.GONE
                 elevation = dp(4).toFloat()
             }
@@ -117,23 +112,40 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setBackgroundColor(Color.argb(150, 0, 0, 0))
-                setPadding(dp(12), dp(6), dp(8), dp(6))
+                setPadding(dp(10), dp(6), dp(6), dp(6))
             }
         statusView =
             TextView(this).apply {
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 text = "Preparing Wayland preview for $rootfsName…"
             }
         modeButton =
             Button(this).apply {
                 isAllCaps = false
                 text = "Touch"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                minWidth = 0
+                minimumWidth = 0
                 minHeight = 0
                 minimumHeight = 0
-                setPadding(dp(8), dp(4), dp(8), dp(4))
-                setOnClickListener { toggleTouchMode() }
+                setPadding(dp(6), dp(3), dp(6), dp(3))
+                setOnClickListener { cycleTouchMode() }
+            }
+        keysButton =
+            Button(this).apply {
+                isAllCaps = false
+                text = "Keys"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(6), dp(3), dp(6), dp(3))
+                setOnClickListener {
+                    displayView.toggleSoftKeyboard()
+                    displayView.requestFocus()
+                }
             }
         header.addView(
             statusView,
@@ -141,6 +153,13 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         )
         header.addView(
             modeButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        header.addView(
+            keysButton,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -174,7 +193,8 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                 override fun onWaylandSurfaceDestroyed() {
                     surface = null
                     displayView.onSurfaceDetached()
-                    cursorView.visibility = View.GONE
+                    pointerPositionVisible = false
+                    updateCursorOverlay()
                     runtimeService?.updateWaylandSurface(null, 0, 0)
                 }
 
@@ -186,8 +206,24 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                     runtimeService?.waylandPointerMotionAbsolute(x, y)
                 }
 
-                override fun onWaylandPointerAxis(dx: Double, dy: Double) {
-                    runtimeService?.waylandPointerAxis(dx, dy)
+                override fun onWaylandPointerAxis(
+                    dx: Double,
+                    dy: Double,
+                    source: Int,
+                    discreteX: Boolean,
+                    stepsX: Int,
+                    discreteY: Boolean,
+                    stepsY: Int,
+                ) {
+                    runtimeService?.waylandPointerAxis(
+                        dx,
+                        dy,
+                        source,
+                        discreteX,
+                        stepsX,
+                        discreteY,
+                        stepsY,
+                    )
                 }
 
                 override fun onWaylandPointerButton(button: Int, pressed: Boolean) {
@@ -199,21 +235,75 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                 }
 
                 override fun onWaylandPointerPosition(x: Double, y: Double, visible: Boolean) {
-                    if (!visible) {
-                        cursorView.visibility = View.GONE
-                        return
-                    }
-                    cursorView.visibility = View.VISIBLE
-                    cursorView.translationX = (x - cursorSize / 2.0).toFloat()
-                    cursorView.translationY = (y - cursorSize / 2.0).toFloat()
+                    pointerOverlayX = x
+                    pointerOverlayY = y
+                    pointerPositionVisible = visible
+                    updateCursorOverlay()
+                }
+
+                override fun onWaylandTouchDown(x: Double, y: Double, pointerId: Int) {
+                    runtimeService?.waylandTouchDown(x, y, pointerId)
+                }
+
+                override fun onWaylandTouchMotion(x: Double, y: Double, pointerId: Int) {
+                    runtimeService?.waylandTouchMotion(x, y, pointerId)
+                }
+
+                override fun onWaylandTouchUp(pointerId: Int) {
+                    runtimeService?.waylandTouchUp(pointerId)
+                }
+
+                override fun onWaylandTouchFrame() {
+                    runtimeService?.waylandTouchFrame()
+                }
+
+                override fun onWaylandTouchCancel() {
+                    runtimeService?.waylandTouchCancel()
+                }
+
+                override fun onWaylandGestureSwipeBegin(fingers: Int) {
+                    runtimeService?.waylandGestureSwipeBegin(fingers)
+                }
+
+                override fun onWaylandGestureSwipeUpdate(dx: Double, dy: Double) {
+                    runtimeService?.waylandGestureSwipeUpdate(dx, dy)
+                }
+
+                override fun onWaylandGestureSwipeEnd(cancelled: Boolean) {
+                    runtimeService?.waylandGestureSwipeEnd(cancelled)
+                }
+
+                override fun onWaylandGesturePinchBegin(fingers: Int) {
+                    runtimeService?.waylandGesturePinchBegin(fingers)
+                }
+
+                override fun onWaylandGesturePinchUpdate(
+                    dx: Double,
+                    dy: Double,
+                    scale: Double,
+                    rotation: Double,
+                ) {
+                    runtimeService?.waylandGesturePinchUpdate(dx, dy, scale, rotation)
+                }
+
+                override fun onWaylandGesturePinchEnd(cancelled: Boolean) {
+                    runtimeService?.waylandGesturePinchEnd(cancelled)
+                }
+
+                override fun onWaylandGestureHoldBegin(fingers: Int) {
+                    runtimeService?.waylandGestureHoldBegin(fingers)
+                }
+
+                override fun onWaylandGestureHoldEnd(cancelled: Boolean) {
+                    runtimeService?.waylandGestureHoldEnd(cancelled)
                 }
 
                 override fun onWaylandTextCommit(text: String) {
                     runtimeService?.waylandTextCommit(text)
                 }
 
-                override fun onWaylandTextPreedit(text: String) {
-                    runtimeService?.waylandTextPreedit(text)
+                override fun onWaylandTextPreedit(text: String, cursorBytes: Int) {
+                    runtimeService?.waylandTextPreedit(text, cursorBytes)
                 }
 
                 override fun onWaylandTextDelete(beforeBytes: Int, afterBytes: Int) {
@@ -231,6 +321,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         enabled: Boolean,
         contentHint: Int,
         contentPurpose: Int,
+        availableActions: Int,
         surroundingText: String,
         cursor: Int,
         anchor: Int,
@@ -243,6 +334,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
             enabled,
             contentHint,
             contentPurpose,
+            availableActions,
             surroundingText,
             cursor,
             anchor,
@@ -253,12 +345,34 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         )
     }
 
-    override fun onGuestClipboardText(text: String) {
-        if (text.isEmpty() || text == lastClipboardText) return
-        lastClipboardText = text
-        runCatching {
-            clipboardManager.setPrimaryClip(ClipData.newPlainText("Wayland", text))
-        }
+    override fun onTextInputPanel(show: Boolean) {
+        displayView.onTextInputPanel(show)
+    }
+
+    override fun onPointerCursorVisible(visible: Boolean) {
+        clientCursorVisible = visible
+        updateCursorOverlay()
+    }
+
+    override fun onPointerCursorShape(shape: Int) {
+        cursorShape = shape
+        cursorView.setCursorShape(shape)
+        updateCursorOverlay()
+    }
+
+    override fun onGuestClipboardContent(
+        plain: String?,
+        html: String?,
+        uriList: String?,
+        imagePath: String?,
+        imageMime: String?,
+    ) {
+        val content = ClipboardContent(plain, html, uriList, imagePath, imageMime)
+        if (content.isEmpty()) return
+        val clip = buildClipData(content) ?: return
+        lastClipboardSignature = signature(content)
+        suppressClipboardUntil = SystemClock.uptimeMillis() + 350L
+        runCatching { clipboardManager.setPrimaryClip(clip) }
     }
 
     override fun onStart() {
@@ -292,48 +406,209 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         runtimeService = null
         startRequested = false
         waylandReady = false
+        pointerPositionVisible = false
+        updateCursorOverlay()
         super.onStop()
     }
 
-    private fun toggleTouchMode() {
+    private fun cycleTouchMode() {
         val next =
-            if (displayView.touchMode == WaylandDisplayView.TouchMode.DIRECT) {
-                WaylandDisplayView.TouchMode.TRACKPAD
-            } else {
-                WaylandDisplayView.TouchMode.DIRECT
+            when (displayView.touchMode) {
+                WaylandDisplayView.TouchMode.DIRECT -> WaylandDisplayView.TouchMode.TRACKPAD
+                WaylandDisplayView.TouchMode.TRACKPAD ->
+                    WaylandDisplayView.TouchMode.TOUCHSCREEN
+                WaylandDisplayView.TouchMode.TOUCHSCREEN ->
+                    WaylandDisplayView.TouchMode.DIRECT
             }
         displayView.touchMode = next
         modeButton.text =
-            if (next == WaylandDisplayView.TouchMode.DIRECT) "Touch" else "Trackpad"
+            when (next) {
+                WaylandDisplayView.TouchMode.DIRECT -> "Touch"
+                WaylandDisplayView.TouchMode.TRACKPAD -> "Trackpad"
+                WaylandDisplayView.TouchMode.TOUCHSCREEN -> "Screen"
+            }
+        pointerPositionVisible = next == WaylandDisplayView.TouchMode.TRACKPAD
+        updateCursorOverlay()
         displayView.requestFocus()
     }
 
-    private fun onAndroidClipboardChanged() {
-        val text =
-            clipboardManager.primaryClip
-                ?.takeIf { it.itemCount > 0 }
-                ?.getItemAt(0)
-                ?.coerceToText(this)
-                ?.toString()
-                .orEmpty()
-        if (text == lastClipboardText) return
-        lastClipboardText = text
-        if (waylandReady) {
-            runtimeService?.waylandSetClipboardText(text)
+    private fun updateCursorOverlay() {
+        if (!pointerPositionVisible || clientCursorVisible) {
+            cursorView.visibility = View.GONE
+            return
         }
+        cursorView.visibility = View.VISIBLE
+        cursorView.setCursorShape(cursorShape)
+        cursorView.translationX = (pointerOverlayX - cursorSize / 2.0).toFloat()
+        cursorView.translationY = (pointerOverlayY - cursorSize / 2.0).toFloat()
+    }
+
+    private fun clipboardDirectory(): File =
+        File(cacheDir, WaylandClipboardProvider.DIRECTORY).apply { mkdirs() }
+
+    private fun readAndroidClipboardContent(): ClipboardContent {
+        val clip = clipboardManager.primaryClip ?: return ClipboardContent(null, null, null, null, null)
+        var plain: String? = null
+        var html: String? = null
+        var imagePath: String? = null
+        var imageMime: String? = null
+        val uris = mutableListOf<String>()
+        for (i in 0 until clip.itemCount) {
+            val item = clip.getItemAt(i)
+            if (html.isNullOrEmpty()) {
+                item.htmlText?.takeIf { it.isNotEmpty() }?.let { html = it }
+            }
+            if (plain.isNullOrEmpty()) {
+                val text = item.text?.toString()?.takeIf { it.isNotEmpty() }
+                if (text != null) {
+                    plain = text
+                } else if (item.uri == null && item.intent == null) {
+                    val coerced = runCatching { item.coerceToText(this)?.toString() }.getOrNull()
+                    if (!coerced.isNullOrEmpty()) plain = coerced
+                }
+            }
+            val uri = item.uri
+            if (uri != null) {
+                uris.add(uri.toString())
+                val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
+                if (imagePath == null && mime != null && mime.startsWith("image/")) {
+                    val extension = WaylandClipboardProvider.extensionForMime(mime)
+                    val destination = File(clipboardDirectory(), "outgoing.$extension")
+                    if (copyUriToFile(uri, destination)) {
+                        imagePath = destination.absolutePath
+                        imageMime = mime
+                    }
+                }
+            }
+        }
+        val uriList = if (uris.isNotEmpty()) uris.joinToString("\r\n") else null
+        return ClipboardContent(
+            plain?.takeIf { it.isNotEmpty() },
+            html?.takeIf { it.isNotEmpty() },
+            uriList,
+            imagePath,
+            imageMime,
+        )
+    }
+
+    private fun copyUriToFile(uri: Uri, destination: File): Boolean {
+        return runCatching {
+            val input = contentResolver.openInputStream(uri) ?: return false
+            input.use { stream ->
+                destination.parentFile?.mkdirs()
+                destination.outputStream().use { output ->
+                    val buffer = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_CLIPBOARD_BYTES) return false
+                        output.write(buffer, 0, read)
+                    }
+                }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun sendClipboardToWayland(content: ClipboardContent) {
+        runtimeService?.waylandSetClipboardContent(
+            content.plain,
+            content.html,
+            content.uriList,
+            content.imagePath,
+            content.imageMime,
+        )
+    }
+
+    private fun onAndroidClipboardChanged() {
+        if (SystemClock.uptimeMillis() < suppressClipboardUntil) return
+        val content = readAndroidClipboardContent()
+        val currentSignature = signature(content)
+        if (currentSignature == lastClipboardSignature) return
+        lastClipboardSignature = currentSignature
+        if (waylandReady) sendClipboardToWayland(content)
     }
 
     private fun pushAndroidClipboard() {
-        val text =
-            clipboardManager.primaryClip
-                ?.takeIf { it.itemCount > 0 }
-                ?.getItemAt(0)
-                ?.coerceToText(this)
-                ?.toString()
+        val content = readAndroidClipboardContent()
+        lastClipboardSignature = signature(content)
+        if (!content.isEmpty()) sendClipboardToWayland(content)
+    }
+
+    private fun buildClipData(content: ClipboardContent): ClipData? {
+        val items = mutableListOf<ClipData.Item>()
+        val mimes = mutableListOf<String>()
+        val uris =
+            content.uriList
+                ?.split(Regex("\\s+"))
+                ?.filter { it.isNotBlank() && !it.startsWith("#") }
+                ?.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+                ?.filter { it.scheme == "content" }
                 .orEmpty()
-        if (text.isEmpty()) return
-        lastClipboardText = text
-        runtimeService?.waylandSetClipboardText(text)
+        val hasText = !content.plain.isNullOrEmpty() || !content.html.isNullOrEmpty()
+        val firstUri = uris.firstOrNull()
+        if (hasText || firstUri != null) {
+            val text = content.plain ?: ""
+            val html = content.html?.takeIf { it.isNotEmpty() }
+            items.add(ClipData.Item(text, html, null, firstUri))
+            if (!content.plain.isNullOrEmpty() || html != null) {
+                mimes.add(ClipDescription.MIMETYPE_TEXT_PLAIN)
+            }
+            if (html != null) mimes.add(ClipDescription.MIMETYPE_TEXT_HTML)
+            if (uris.isNotEmpty()) {
+                if (!mimes.contains(ClipDescription.MIMETYPE_TEXT_URILIST)) {
+                    mimes.add(ClipDescription.MIMETYPE_TEXT_URILIST)
+                }
+                for (uri in uris.drop(1)) {
+                    items.add(ClipData.Item(uri))
+                }
+            }
+        }
+        val imagePath = content.imagePath
+        if (imagePath != null) {
+            val source = File(imagePath)
+            if (source.isFile) {
+                val directory = clipboardDirectory()
+                val destination = File(directory, source.name)
+                if (source.canonicalPath != destination.canonicalPath) {
+                    runCatching { source.copyTo(destination, overwrite = true) }
+                }
+                if (destination.isFile) {
+                    val imageUri = WaylandClipboardProvider.uriFor(this, destination.name)
+                    items.add(ClipData.Item(imageUri))
+                    val imageMime =
+                        content.imageMime
+                            ?: WaylandClipboardProvider.mimeForName(destination.name)
+                    if (!mimes.contains(imageMime)) mimes.add(imageMime)
+                    if (!mimes.contains(ClipDescription.MIMETYPE_TEXT_URILIST)) {
+                        mimes.add(ClipDescription.MIMETYPE_TEXT_URILIST)
+                    }
+                }
+            }
+        }
+        if (items.isEmpty()) return null
+        if (mimes.isEmpty()) mimes.add(ClipDescription.MIMETYPE_TEXT_PLAIN)
+        val clip = ClipData(ClipDescription("Wayland", mimes.toTypedArray()), items[0])
+        for (i in 1 until items.size) clip.addItem(items[i])
+        return clip
+    }
+
+    private fun signature(content: ClipboardContent): Int {
+        var hash = (content.plain ?: "").hashCode()
+        hash = 31 * hash + (content.html ?: "").hashCode()
+        hash = 31 * hash + (content.uriList ?: "").hashCode()
+        hash = 31 * hash + (content.imageMime ?: "").hashCode()
+        val imagePath = content.imagePath
+        if (imagePath != null) {
+            val file = File(imagePath)
+            if (file.isFile) {
+                hash = 31 * hash + file.length().toInt()
+                hash = 31 * hash + runCatching { file.readBytes().contentHashCode() }.getOrDefault(0)
+            }
+        }
+        return hash
     }
 
     private fun ensureStarted() {
@@ -375,8 +650,23 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
             )
             .toInt()
 
+    private data class ClipboardContent(
+        val plain: String?,
+        val html: String?,
+        val uriList: String?,
+        val imagePath: String?,
+        val imageMime: String?,
+    ) {
+        fun isEmpty(): Boolean =
+            plain.isNullOrEmpty() &&
+                html.isNullOrEmpty() &&
+                uriList.isNullOrEmpty() &&
+                imagePath.isNullOrEmpty()
+    }
+
     companion object {
         const val EXTRA_ROOTFS_NAME = "rootfs-name"
+        private const val MAX_CLIPBOARD_BYTES = 8 * 1024 * 1024
 
         fun intent(context: Context, rootfsName: String): Intent =
             Intent(context, WaylandSessionActivity::class.java)

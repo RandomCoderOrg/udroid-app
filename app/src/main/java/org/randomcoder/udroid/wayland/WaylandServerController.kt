@@ -118,160 +118,190 @@ class WaylandServerController(
         return runtimeDirectory
     }
 
-
-    fun pointerMotionAbsolute(x: Double, y: Double) {
+    private fun sendMessage(
+        what: Int,
+        populate: Bundle.() -> Unit,
+    ) {
         val target = server ?: return
         runCatching {
             target.send(
-                Message.obtain(null, WaylandServerProtocol.MESSAGE_POINTER_MOTION_ABSOLUTE).apply {
+                Message.obtain(null, what).apply {
                     arg1 = WaylandServerProtocol.VERSION
-                    data =
-                        Bundle().apply {
-                            putDouble(WaylandServerProtocol.KEY_X, x)
-                            putDouble(WaylandServerProtocol.KEY_Y, y)
-                        }
-                },
-            )
-        }
-    }
-
-    fun pointerAxis(dx: Double, dy: Double) {
-        val target = server ?: return
-        runCatching {
-            target.send(
-                Message.obtain(null, WaylandServerProtocol.MESSAGE_POINTER_AXIS).apply {
-                    arg1 = WaylandServerProtocol.VERSION
-                    data =
-                        Bundle().apply {
-                            putDouble(WaylandServerProtocol.KEY_AXIS_X, dx)
-                            putDouble(WaylandServerProtocol.KEY_AXIS_Y, dy)
-                        }
-                },
-            )
-        }
-    }
-
-    fun textCommit(text: String) {
-        val target = server ?: return
-        runCatching {
-            target.send(
-                Message.obtain(null, WaylandServerProtocol.MESSAGE_TEXT_COMMIT).apply {
-                    arg1 = WaylandServerProtocol.VERSION
-                    data =
-                        Bundle().apply {
-                            putString(WaylandServerProtocol.KEY_TEXT, text)
-                        }
-                },
-            )
-        }
-    }
-
-    fun textPreedit(text: String) {
-        val target = server ?: return
-        runCatching {
-            target.send(
-                Message.obtain(null, WaylandServerProtocol.MESSAGE_TEXT_PREEDIT).apply {
-                    arg1 = WaylandServerProtocol.VERSION
-                    data =
-                        Bundle().apply {
-                            putString(WaylandServerProtocol.KEY_TEXT, text)
-                        }
-                },
-            )
-        }
-    }
-
-    fun textDelete(beforeLength: Int, afterLength: Int) {
-        val target = server ?: return
-        runCatching {
-            target.send(
-                Message.obtain(null, WaylandServerProtocol.MESSAGE_TEXT_DELETE).apply {
-                    arg1 = WaylandServerProtocol.VERSION
-                    data =
-                        Bundle().apply {
-                            putInt(WaylandServerProtocol.KEY_BEFORE_LENGTH, beforeLength)
-                            putInt(WaylandServerProtocol.KEY_AFTER_LENGTH, afterLength)
-                        }
-                },
-            )
-        }
-    }
-
-    fun textAction(action: Int) {
-        val target = server ?: return
-        runCatching {
-            target.send(
-                Message.obtain(null, WaylandServerProtocol.MESSAGE_TEXT_ACTION).apply {
-                    arg1 = WaylandServerProtocol.VERSION
-                    data =
-                        Bundle().apply {
-                            putInt(WaylandServerProtocol.KEY_ACTION, action)
-                        }
-                },
-            )
-        }
-    }
-
-    fun setClipboardText(text: String) {
-        val target = server ?: return
-        runCatching {
-            target.send(
-                Message.obtain(null, WaylandServerProtocol.MESSAGE_CLIPBOARD_SET).apply {
-                    arg1 = WaylandServerProtocol.VERSION
-                    data =
-                        Bundle().apply {
-                            putString(WaylandServerProtocol.KEY_TEXT, text)
-                        }
+                    data = Bundle().apply(populate)
                 },
             )
         }
     }
 
     fun pointerMotion(dx: Double, dy: Double) {
-        val target = server ?: return
-        runCatching {
-            target.send(
-                Message.obtain(null, WaylandServerProtocol.MESSAGE_POINTER_MOTION).apply {
-                    arg1 = WaylandServerProtocol.VERSION
-                    data =
-                        Bundle().apply {
-                            putDouble(WaylandServerProtocol.KEY_DELTA_X, dx)
-                            putDouble(WaylandServerProtocol.KEY_DELTA_Y, dy)
-                        }
-                },
-            )
+        sendMessage(WaylandServerProtocol.MESSAGE_POINTER_MOTION) {
+            putDouble(WaylandServerProtocol.KEY_DELTA_X, dx)
+            putDouble(WaylandServerProtocol.KEY_DELTA_Y, dy)
+        }
+    }
+
+    fun pointerMotionAbsolute(x: Double, y: Double) {
+        sendMessage(WaylandServerProtocol.MESSAGE_POINTER_MOTION_ABSOLUTE) {
+            putDouble(WaylandServerProtocol.KEY_X, x)
+            putDouble(WaylandServerProtocol.KEY_Y, y)
+        }
+    }
+
+    fun pointerAxis(
+        dx: Double,
+        dy: Double,
+        source: Int,
+        discreteX: Boolean,
+        stepsX: Int,
+        discreteY: Boolean,
+        stepsY: Int,
+    ) {
+        sendMessage(WaylandServerProtocol.MESSAGE_POINTER_AXIS) {
+            putDouble(WaylandServerProtocol.KEY_AXIS_X, dx)
+            putDouble(WaylandServerProtocol.KEY_AXIS_Y, dy)
+            putInt(WaylandServerProtocol.KEY_SOURCE, source)
+            putBoolean(WaylandServerProtocol.KEY_DISCRETE_X, discreteX)
+            putInt(WaylandServerProtocol.KEY_STEPS_X, stepsX)
+            putBoolean(WaylandServerProtocol.KEY_DISCRETE_Y, discreteY)
+            putInt(WaylandServerProtocol.KEY_STEPS_Y, stepsY)
         }
     }
 
     fun pointerButton(button: Int, pressed: Boolean) {
-        val target = server ?: return
-        runCatching {
-            target.send(
-                Message.obtain(null, WaylandServerProtocol.MESSAGE_POINTER_BUTTON).apply {
-                    arg1 = WaylandServerProtocol.VERSION
-                    data =
-                        Bundle().apply {
-                            putInt(WaylandServerProtocol.KEY_BUTTON, button)
-                            putBoolean(WaylandServerProtocol.KEY_PRESSED, pressed)
-                        }
-                },
-            )
+        sendMessage(WaylandServerProtocol.MESSAGE_POINTER_BUTTON) {
+            putInt(WaylandServerProtocol.KEY_BUTTON, button)
+            putBoolean(WaylandServerProtocol.KEY_PRESSED, pressed)
         }
     }
 
     fun key(keycode: Int, pressed: Boolean) {
-        val target = server ?: return
-        runCatching {
-            target.send(
-                Message.obtain(null, WaylandServerProtocol.MESSAGE_KEY).apply {
-                    arg1 = WaylandServerProtocol.VERSION
-                    data =
-                        Bundle().apply {
-                            putInt(WaylandServerProtocol.KEY_KEYCODE, keycode)
-                            putBoolean(WaylandServerProtocol.KEY_PRESSED, pressed)
-                        }
-                },
-            )
+        sendMessage(WaylandServerProtocol.MESSAGE_KEY) {
+            putInt(WaylandServerProtocol.KEY_KEYCODE, keycode)
+            putBoolean(WaylandServerProtocol.KEY_PRESSED, pressed)
+        }
+    }
+
+    fun touchDown(x: Double, y: Double, pointerId: Int) {
+        sendMessage(WaylandServerProtocol.MESSAGE_TOUCH_DOWN) {
+            putDouble(WaylandServerProtocol.KEY_X, x)
+            putDouble(WaylandServerProtocol.KEY_Y, y)
+            putInt(WaylandServerProtocol.KEY_POINTER_ID, pointerId)
+        }
+    }
+
+    fun touchMotion(x: Double, y: Double, pointerId: Int) {
+        sendMessage(WaylandServerProtocol.MESSAGE_TOUCH_MOTION) {
+            putDouble(WaylandServerProtocol.KEY_X, x)
+            putDouble(WaylandServerProtocol.KEY_Y, y)
+            putInt(WaylandServerProtocol.KEY_POINTER_ID, pointerId)
+        }
+    }
+
+    fun touchUp(pointerId: Int) {
+        sendMessage(WaylandServerProtocol.MESSAGE_TOUCH_UP) {
+            putInt(WaylandServerProtocol.KEY_POINTER_ID, pointerId)
+        }
+    }
+
+    fun touchFrame() {
+        sendMessage(WaylandServerProtocol.MESSAGE_TOUCH_FRAME) {}
+    }
+
+    fun touchCancel() {
+        sendMessage(WaylandServerProtocol.MESSAGE_TOUCH_CANCEL) {}
+    }
+
+    fun gestureSwipeBegin(fingers: Int) {
+        sendMessage(WaylandServerProtocol.MESSAGE_GESTURE_SWIPE_BEGIN) {
+            putInt(WaylandServerProtocol.KEY_FINGERS, fingers)
+        }
+    }
+
+    fun gestureSwipeUpdate(dx: Double, dy: Double) {
+        sendMessage(WaylandServerProtocol.MESSAGE_GESTURE_SWIPE_UPDATE) {
+            putDouble(WaylandServerProtocol.KEY_DELTA_X, dx)
+            putDouble(WaylandServerProtocol.KEY_DELTA_Y, dy)
+        }
+    }
+
+    fun gestureSwipeEnd(cancelled: Boolean) {
+        sendMessage(WaylandServerProtocol.MESSAGE_GESTURE_SWIPE_END) {
+            putBoolean(WaylandServerProtocol.KEY_CANCELLED, cancelled)
+        }
+    }
+
+    fun gesturePinchBegin(fingers: Int) {
+        sendMessage(WaylandServerProtocol.MESSAGE_GESTURE_PINCH_BEGIN) {
+            putInt(WaylandServerProtocol.KEY_FINGERS, fingers)
+        }
+    }
+
+    fun gesturePinchUpdate(dx: Double, dy: Double, scale: Double, rotation: Double) {
+        sendMessage(WaylandServerProtocol.MESSAGE_GESTURE_PINCH_UPDATE) {
+            putDouble(WaylandServerProtocol.KEY_DELTA_X, dx)
+            putDouble(WaylandServerProtocol.KEY_DELTA_Y, dy)
+            putDouble(WaylandServerProtocol.KEY_SCALE, scale)
+            putDouble(WaylandServerProtocol.KEY_ROTATION, rotation)
+        }
+    }
+
+    fun gesturePinchEnd(cancelled: Boolean) {
+        sendMessage(WaylandServerProtocol.MESSAGE_GESTURE_PINCH_END) {
+            putBoolean(WaylandServerProtocol.KEY_CANCELLED, cancelled)
+        }
+    }
+
+    fun gestureHoldBegin(fingers: Int) {
+        sendMessage(WaylandServerProtocol.MESSAGE_GESTURE_HOLD_BEGIN) {
+            putInt(WaylandServerProtocol.KEY_FINGERS, fingers)
+        }
+    }
+
+    fun gestureHoldEnd(cancelled: Boolean) {
+        sendMessage(WaylandServerProtocol.MESSAGE_GESTURE_HOLD_END) {
+            putBoolean(WaylandServerProtocol.KEY_CANCELLED, cancelled)
+        }
+    }
+
+    fun textCommit(text: String) {
+        sendMessage(WaylandServerProtocol.MESSAGE_TEXT_COMMIT) {
+            putString(WaylandServerProtocol.KEY_TEXT, text)
+        }
+    }
+
+    fun textPreedit(text: String, cursorBytes: Int) {
+        sendMessage(WaylandServerProtocol.MESSAGE_TEXT_PREEDIT) {
+            putString(WaylandServerProtocol.KEY_TEXT, text)
+            putInt(WaylandServerProtocol.KEY_CURSOR_BYTES, cursorBytes)
+        }
+    }
+
+    fun textDelete(beforeLength: Int, afterLength: Int) {
+        sendMessage(WaylandServerProtocol.MESSAGE_TEXT_DELETE) {
+            putInt(WaylandServerProtocol.KEY_BEFORE_LENGTH, beforeLength)
+            putInt(WaylandServerProtocol.KEY_AFTER_LENGTH, afterLength)
+        }
+    }
+
+    fun textAction(action: Int) {
+        sendMessage(WaylandServerProtocol.MESSAGE_TEXT_ACTION) {
+            putInt(WaylandServerProtocol.KEY_ACTION, action)
+        }
+    }
+
+    fun setClipboardContent(
+        plain: String?,
+        html: String?,
+        uriList: String?,
+        imagePath: String?,
+        imageMime: String?,
+    ) {
+        sendMessage(WaylandServerProtocol.MESSAGE_CLIPBOARD_SET) {
+            putString(WaylandServerProtocol.KEY_TEXT, plain)
+            putString(WaylandServerProtocol.KEY_HTML, html)
+            putString(WaylandServerProtocol.KEY_URI_LIST, uriList)
+            putString(WaylandServerProtocol.KEY_IMAGE_PATH, imagePath)
+            putString(WaylandServerProtocol.KEY_IMAGE_MIME, imageMime)
         }
     }
 
@@ -388,6 +418,7 @@ class WaylandServerController(
                     enabled = data.getBoolean(WaylandServerProtocol.KEY_ENABLED, false),
                     contentHint = data.getInt(WaylandServerProtocol.KEY_CONTENT_HINT, 0),
                     contentPurpose = data.getInt(WaylandServerProtocol.KEY_CONTENT_PURPOSE, 0),
+                    availableActions = data.getInt(WaylandServerProtocol.KEY_AVAILABLE_ACTIONS, 0),
                     surroundingText =
                         data.getString(WaylandServerProtocol.KEY_SURROUNDING_TEXT).orEmpty(),
                     cursor = data.getInt(WaylandServerProtocol.KEY_CURSOR, 0),
@@ -398,10 +429,23 @@ class WaylandServerController(
                     cursorHeight = data.getInt(WaylandServerProtocol.KEY_CURSOR_HEIGHT, 0),
                 )
             }
-            WaylandServerProtocol.EVENT_CLIPBOARD_TEXT -> {
-                listener.onGuestClipboardText(
-                    data.getString(WaylandServerProtocol.KEY_TEXT).orEmpty(),
+            WaylandServerProtocol.EVENT_TEXT_INPUT_PANEL -> {
+                listener.onTextInputPanel(data.getBoolean(WaylandServerProtocol.KEY_SHOW))
+            }
+            WaylandServerProtocol.EVENT_CLIPBOARD_CONTENT -> {
+                listener.onGuestClipboardContent(
+                    plain = data.getString(WaylandServerProtocol.KEY_TEXT),
+                    html = data.getString(WaylandServerProtocol.KEY_HTML),
+                    uriList = data.getString(WaylandServerProtocol.KEY_URI_LIST),
+                    imagePath = data.getString(WaylandServerProtocol.KEY_IMAGE_PATH),
+                    imageMime = data.getString(WaylandServerProtocol.KEY_IMAGE_MIME),
                 )
+            }
+            WaylandServerProtocol.EVENT_CURSOR_VISIBLE -> {
+                listener.onPointerCursorVisible(data.getBoolean(WaylandServerProtocol.KEY_VISIBLE))
+            }
+            WaylandServerProtocol.EVENT_CURSOR_SHAPE -> {
+                listener.onPointerCursorShape(data.getInt(WaylandServerProtocol.KEY_SHAPE))
             }
         }
     }

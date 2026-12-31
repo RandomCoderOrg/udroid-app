@@ -57,12 +57,14 @@ struct android_backend {
 	bool has_seat;
 	struct android_head *head;
 	struct android_output *output;
+	struct weston_touch_device *touch_device;
 	ANativeWindow *window;
 	int width;
 	int height;
 	int refresh;
 	double pointer_x;
 	double pointer_y;
+	bool client_cursor_visible;
 };
 
 static struct android_backend *active_backend;
@@ -309,6 +311,10 @@ android_backend_destroy(struct weston_backend *base)
 		free(b->head);
 		b->head = NULL;
 	}
+	if (b->touch_device) {
+		weston_touch_device_destroy(b->touch_device);
+		b->touch_device = NULL;
+	}
 	if (b->has_seat) {
 		weston_seat_release(&b->seat);
 		b->has_seat = false;
@@ -370,6 +376,12 @@ udroid_android_backend_init(struct weston_compositor *ec, ANativeWindow *window,
 		goto err;
 	}
 	weston_seat_init_touch(&b->seat);
+	b->touch_device = weston_touch_create_touch_device(
+		b->seat.touch_state, "udroid-touch", b, NULL);
+	if (!b->touch_device) {
+		weston_log("android backend: failed to initialize touch device\n");
+		goto err;
+	}
 	b->pointer_x = width / 2.0;
 	b->pointer_y = height / 2.0;
 
@@ -402,6 +414,10 @@ udroid_android_backend_release_seat(void)
 
 	if (!b || !b->has_seat)
 		return;
+	if (b->touch_device) {
+		weston_touch_device_destroy(b->touch_device);
+		b->touch_device = NULL;
+	}
 	weston_seat_release(&b->seat);
 	b->has_seat = false;
 }
@@ -635,7 +651,9 @@ udroid_wayland_key(unsigned int keycode, bool pressed)
 		   STATE_UPDATE_AUTOMATIC);
 }
 void
-udroid_wayland_pointer_axis(double dx, double dy)
+udroid_wayland_pointer_axis(double dx, double dy, uint32_t source,
+			    bool discrete_x, int32_t dx_steps,
+			    bool discrete_y, int32_t dy_steps)
 {
 	struct android_backend *b = active_backend;
 	struct weston_pointer_axis_event event;
@@ -644,18 +662,105 @@ udroid_wayland_pointer_axis(double dx, double dy)
 	if (!b || !b->has_seat || !b->output)
 		return;
 	ts = android_now();
-	notify_axis_source(&b->seat, WL_POINTER_AXIS_SOURCE_FINGER);
+	notify_axis_source(&b->seat, source);
 	if (dx != 0.0) {
 		memset(&event, 0, sizeof(event));
 		event.axis = WL_POINTER_AXIS_HORIZONTAL_SCROLL;
 		event.value = dx;
+		event.has_discrete = discrete_x;
+		event.discrete = dx_steps;
 		notify_axis(&b->seat, &ts, &event);
 	}
 	if (dy != 0.0) {
 		memset(&event, 0, sizeof(event));
 		event.axis = WL_POINTER_AXIS_VERTICAL_SCROLL;
 		event.value = dy;
+		event.has_discrete = discrete_y;
+		event.discrete = dy_steps;
 		notify_axis(&b->seat, &ts, &event);
 	}
 	notify_pointer_frame(&b->seat);
+}
+
+static void
+touch_coord(struct android_backend *b, double x, double y,
+	    struct weston_coord_global *pos)
+{
+	x = MIN(MAX(x, 0.0), (double) b->width);
+	y = MIN(MAX(y, 0.0), (double) b->height);
+	*pos = weston_coord_global_from_output_point(x, y, &b->output->base);
+}
+
+void
+udroid_wayland_touch_down(double x, double y, int32_t id)
+{
+	struct android_backend *b = active_backend;
+	struct weston_coord_global pos;
+	struct timespec ts;
+
+	if (!b || !b->touch_device || !b->output)
+		return;
+	touch_coord(b, x, y, &pos);
+	ts = android_now();
+	notify_touch(b->touch_device, &ts, id, &pos, WL_TOUCH_DOWN);
+}
+
+void
+udroid_wayland_touch_motion(double x, double y, int32_t id)
+{
+	struct android_backend *b = active_backend;
+	struct weston_coord_global pos;
+	struct timespec ts;
+
+	if (!b || !b->touch_device || !b->output)
+		return;
+	touch_coord(b, x, y, &pos);
+	ts = android_now();
+	notify_touch(b->touch_device, &ts, id, &pos, WL_TOUCH_MOTION);
+}
+
+void
+udroid_wayland_touch_up(int32_t id)
+{
+	struct android_backend *b = active_backend;
+	struct timespec ts;
+
+	if (!b || !b->touch_device)
+		return;
+	ts = android_now();
+	notify_touch(b->touch_device, &ts, id, NULL, WL_TOUCH_UP);
+}
+
+void
+udroid_wayland_touch_frame(void)
+{
+	struct android_backend *b = active_backend;
+
+	if (!b || !b->touch_device)
+		return;
+	notify_touch_frame(b->touch_device);
+}
+
+void
+udroid_wayland_touch_cancel(void)
+{
+	struct android_backend *b = active_backend;
+
+	if (!b || !b->touch_device)
+		return;
+	notify_touch_cancel(b->touch_device);
+}
+
+void
+udroid_pointer_cursor_changed(void *pointer, bool visible)
+{
+	struct android_backend *b = active_backend;
+
+	(void) pointer;
+	if (!b)
+		return;
+	if (b->client_cursor_visible == visible)
+		return;
+	b->client_cursor_visible = visible;
+	udroid_bridge_on_pointer_cursor_visible(visible);
 }

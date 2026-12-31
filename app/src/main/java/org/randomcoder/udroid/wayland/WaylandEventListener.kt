@@ -5,6 +5,7 @@ interface WaylandEventListener {
         enabled: Boolean,
         contentHint: Int,
         contentPurpose: Int,
+        availableActions: Int,
         surroundingText: String,
         cursor: Int,
         anchor: Int,
@@ -14,5 +15,17 @@ interface WaylandEventListener {
         cursorHeight: Int,
     )
 
-    fun onGuestClipboardText(text: String)
+    fun onTextInputPanel(show: Boolean)
+
+    fun onGuestClipboardContent(
+        plain: String?,
+        html: String?,
+        uriList: String?,
+        imagePath: String?,
+        imageMime: String?,
+    )
+
+    fun onPointerCursorVisible(visible: Boolean)
+
+    fun onPointerCursorShape(shape: Int)
 }

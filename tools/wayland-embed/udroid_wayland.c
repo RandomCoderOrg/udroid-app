@@ -16,6 +16,9 @@
 #include <libweston/libweston.h>
 
 #include "udroid_clipboard.h"
+#include "udroid_cursor_shape.h"
+#include "udroid_input_gestures.h"
+#include "udroid_primary_selection.h"
 #include "udroid_text_input.h"
 #include "udroid_wayland.h"
 
@@ -39,7 +42,52 @@ Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativePointerMotionRelat
 	JNIEnv *env, jclass clazz, jdouble dx, jdouble dy);
 JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativePointerAxis(
+	JNIEnv *env, jclass clazz, jdouble dx, jdouble dy, jint source,
+	jboolean discrete_x, jint steps_x, jboolean discrete_y, jint steps_y);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTouchDown(
+	JNIEnv *env, jclass clazz, jdouble x, jdouble y, jint id);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTouchMotion(
+	JNIEnv *env, jclass clazz, jdouble x, jdouble y, jint id);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTouchUp(
+	JNIEnv *env, jclass clazz, jint id);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTouchFrame(
+	JNIEnv *env, jclass clazz);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTouchCancel(
+	JNIEnv *env, jclass clazz);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGestureSwipeBegin(
+	JNIEnv *env, jclass clazz, jint fingers);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGestureSwipeUpdate(
 	JNIEnv *env, jclass clazz, jdouble dx, jdouble dy);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGestureSwipeEnd(
+	JNIEnv *env, jclass clazz, jboolean cancelled);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGesturePinchBegin(
+	JNIEnv *env, jclass clazz, jint fingers);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGesturePinchUpdate(
+	JNIEnv *env, jclass clazz, jdouble dx, jdouble dy, jdouble scale,
+	jdouble rotation);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGesturePinchEnd(
+	JNIEnv *env, jclass clazz, jboolean cancelled);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGestureHoldBegin(
+	JNIEnv *env, jclass clazz, jint fingers);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGestureHoldEnd(
+	JNIEnv *env, jclass clazz, jboolean cancelled);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeSetClipboardContent(
+	JNIEnv *env, jclass clazz, jstring plain, jstring html,
+	jstring uri_list, jstring image_path, jstring image_mime);
 JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativePointerButton(
 	JNIEnv *env, jclass clazz, jint button, jboolean pressed);
@@ -49,14 +97,11 @@ Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeKey(JNIEnv *env,
 								  jint keycode,
 								  jboolean pressed);
 JNIEXPORT void JNICALL
-Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeSetClipboardText(
-	JNIEnv *env, jclass clazz, jstring text);
-JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTextInputCommit(
 	JNIEnv *env, jclass clazz, jstring text);
 JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTextInputPreedit(
-	JNIEnv *env, jclass clazz, jstring text);
+	JNIEnv *env, jclass clazz, jstring text, jint cursor_bytes);
 JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTextInputDelete(
 	JNIEnv *env, jclass clazz, jint before, jint after);
@@ -91,6 +136,19 @@ enum udroid_input_type {
 	UDROID_INPUT_POINTER_AXIS,
 	UDROID_INPUT_POINTER_BUTTON,
 	UDROID_INPUT_KEY,
+	UDROID_INPUT_TOUCH_DOWN,
+	UDROID_INPUT_TOUCH_MOTION,
+	UDROID_INPUT_TOUCH_UP,
+	UDROID_INPUT_TOUCH_FRAME,
+	UDROID_INPUT_TOUCH_CANCEL,
+	UDROID_INPUT_GESTURE_SWIPE_BEGIN,
+	UDROID_INPUT_GESTURE_SWIPE_UPDATE,
+	UDROID_INPUT_GESTURE_SWIPE_END,
+	UDROID_INPUT_GESTURE_PINCH_BEGIN,
+	UDROID_INPUT_GESTURE_PINCH_UPDATE,
+	UDROID_INPUT_GESTURE_PINCH_END,
+	UDROID_INPUT_GESTURE_HOLD_BEGIN,
+	UDROID_INPUT_GESTURE_HOLD_END,
 	UDROID_INPUT_TEXT_COMMIT,
 	UDROID_INPUT_TEXT_PREEDIT,
 	UDROID_INPUT_TEXT_DELETE,
@@ -103,10 +161,22 @@ struct udroid_input_event {
 	enum udroid_input_type type;
 	double a;
 	double b;
+	double c;
+	double d;
 	uint32_t code;
 	uint32_t code2;
+	uint32_t source;
+	int32_t steps_x;
+	int32_t steps_y;
 	bool pressed;
+	bool discrete_x;
+	bool discrete_y;
 	char *text;
+	char *text2;
+	char *text3;
+	char *text4;
+	unsigned char *image;
+	size_t image_len;
 	ANativeWindow *window;
 	int width;
 	int height;
@@ -137,6 +207,9 @@ static JavaVM *bridge_vm;
 static jclass bridge_class;
 static jmethodID g_clipboard_callback;
 static jmethodID g_text_callback;
+static jmethodID g_cursor_visible_callback;
+static jmethodID g_cursor_shape_callback;
+static jmethodID g_text_panel_callback;
 
 static int
 log_android(const char *fmt, va_list ap)
@@ -288,32 +361,105 @@ jstring_to_utf8(JNIEnv *env, jstring value)
 	return result;
 }
 
+static char *
+jstring_to_utf8_opt(JNIEnv *env, jstring value)
+{
+	if (!value)
+		return NULL;
+	return jstring_to_utf8(env, value);
+}
+
+static unsigned char *
+read_file_bytes(const char *path, size_t *length_out)
+{
+	FILE *file;
+	long length;
+	unsigned char *bytes;
+	size_t read_length;
+
+	*length_out = 0;
+	if (!path || !*path)
+		return NULL;
+	file = fopen(path, "rb");
+	if (!file)
+		return NULL;
+	if (fseek(file, 0, SEEK_END) != 0 || (length = ftell(file)) <= 0 ||
+	    length > 8 * 1024 * 1024) {
+		fclose(file);
+		return NULL;
+	}
+	rewind(file);
+	bytes = malloc((size_t) length);
+	if (!bytes) {
+		fclose(file);
+		return NULL;
+	}
+	read_length = fread(bytes, 1, (size_t) length, file);
+	fclose(file);
+	if (read_length != (size_t) length) {
+		free(bytes);
+		return NULL;
+	}
+	*length_out = read_length;
+	return bytes;
+}
+
 void
-udroid_bridge_on_guest_clipboard_text(const char *text)
+udroid_bridge_on_guest_clipboard_content(const char *plain, const char *html,
+					 const char *uri_list,
+					 const void *image, size_t image_len,
+					 const char *image_mime)
 {
 	JNIEnv *env;
 	bool detached;
-	jstring value;
+	jstring plain_java = NULL;
+	jstring html_java = NULL;
+	jstring uri_java = NULL;
+	jstring mime_java = NULL;
+	jbyteArray image_java = NULL;
 
 	if (!bridge_class || !g_clipboard_callback)
 		return;
 	env = attach_bridge_env(&detached);
 	if (!env)
 		return;
-	value = utf8_to_jstring(env, text);
-	if (value) {
-		(*env)->CallStaticVoidMethod(env, bridge_class,
-					     g_clipboard_callback, value);
-		(*env)->DeleteLocalRef(env, value);
+	if (plain)
+		plain_java = utf8_to_jstring(env, plain);
+	if (html)
+		html_java = utf8_to_jstring(env, html);
+	if (uri_list)
+		uri_java = utf8_to_jstring(env, uri_list);
+	if (image_mime)
+		mime_java = utf8_to_jstring(env, image_mime);
+	if (image && image_len > 0) {
+		image_java = (*env)->NewByteArray(env, (jsize) image_len);
+		if (image_java)
+			(*env)->SetByteArrayRegion(env, image_java, 0,
+						   (jsize) image_len,
+						   (const jbyte *) image);
 	}
+	(*env)->CallStaticVoidMethod(env, bridge_class, g_clipboard_callback,
+				     plain_java, html_java, uri_java,
+				     image_java, mime_java);
+	if (plain_java)
+		(*env)->DeleteLocalRef(env, plain_java);
+	if (html_java)
+		(*env)->DeleteLocalRef(env, html_java);
+	if (uri_java)
+		(*env)->DeleteLocalRef(env, uri_java);
+	if (mime_java)
+		(*env)->DeleteLocalRef(env, mime_java);
+	if (image_java)
+		(*env)->DeleteLocalRef(env, image_java);
 	detach_bridge_env(detached);
 }
 
 void
 udroid_bridge_on_text_input_state(bool enabled, uint32_t hint,
-				  uint32_t purpose, const char *surrounding,
-				  int32_t cursor, int32_t anchor, int32_t x,
-				  int32_t y, int32_t width, int32_t height)
+				  uint32_t purpose, uint32_t available_actions,
+				  const char *surrounding, int32_t cursor,
+				  int32_t anchor, int32_t x, int32_t y,
+				  int32_t width, int32_t height)
 {
 	JNIEnv *env;
 	bool detached;
@@ -329,18 +475,72 @@ udroid_bridge_on_text_input_state(bool enabled, uint32_t hint,
 		(*env)->CallStaticVoidMethod(
 			env, bridge_class, g_text_callback,
 			enabled ? JNI_TRUE : JNI_FALSE, (jint) hint,
-			(jint) purpose, text, (jint) cursor, (jint) anchor,
-			(jint) x, (jint) y, (jint) width, (jint) height);
+			(jint) purpose, (jint) available_actions, text,
+			(jint) cursor, (jint) anchor, (jint) x, (jint) y,
+			(jint) width, (jint) height);
 		(*env)->DeleteLocalRef(env, text);
 	}
+	detach_bridge_env(detached);
+}
+
+void
+udroid_bridge_on_pointer_cursor_visible(bool visible)
+{
+	JNIEnv *env;
+	bool detached;
+
+	if (!bridge_class || !g_cursor_visible_callback)
+		return;
+	env = attach_bridge_env(&detached);
+	if (!env)
+		return;
+	(*env)->CallStaticVoidMethod(env, bridge_class,
+				     g_cursor_visible_callback,
+				     visible ? JNI_TRUE : JNI_FALSE);
+	detach_bridge_env(detached);
+}
+
+void
+udroid_bridge_on_pointer_cursor_shape(uint32_t shape)
+{
+	JNIEnv *env;
+	bool detached;
+
+	if (!bridge_class || !g_cursor_shape_callback)
+		return;
+	env = attach_bridge_env(&detached);
+	if (!env)
+		return;
+	(*env)->CallStaticVoidMethod(env, bridge_class,
+				     g_cursor_shape_callback, (jint) shape);
+	detach_bridge_env(detached);
+}
+
+void
+udroid_bridge_on_text_input_panel(bool show)
+{
+	JNIEnv *env;
+	bool detached;
+
+	if (!bridge_class || !g_text_panel_callback)
+		return;
+	env = attach_bridge_env(&detached);
+	if (!env)
+		return;
+	(*env)->CallStaticVoidMethod(env, bridge_class,
+				     g_text_panel_callback,
+				     show ? JNI_TRUE : JNI_FALSE);
 	detach_bridge_env(detached);
 }
 
 static void
 destroy_event_payload(const struct udroid_input_event *event)
 {
-	if (event->text)
-		free(event->text);
+	free(event->text);
+	free(event->text2);
+	free(event->text3);
+	free(event->text4);
+	free(event->image);
 	if (event->window)
 		ANativeWindow_release(event->window);
 }
@@ -395,7 +595,9 @@ input_source_handler(int fd, uint32_t mask, void *data)
 			udroid_wayland_pointer_motion_relative(event.a, event.b);
 			break;
 		case UDROID_INPUT_POINTER_AXIS:
-			udroid_wayland_pointer_axis(event.a, event.b);
+			udroid_wayland_pointer_axis(
+				event.a, event.b, event.source, event.discrete_x,
+				event.steps_x, event.discrete_y, event.steps_y);
 			break;
 		case UDROID_INPUT_POINTER_BUTTON:
 			udroid_wayland_pointer_button(event.code, event.pressed);
@@ -403,11 +605,55 @@ input_source_handler(int fd, uint32_t mask, void *data)
 		case UDROID_INPUT_KEY:
 			udroid_wayland_key(event.code, event.pressed);
 			break;
+		case UDROID_INPUT_TOUCH_DOWN:
+			udroid_wayland_touch_down(event.a, event.b,
+						  (int32_t) event.code);
+			break;
+		case UDROID_INPUT_TOUCH_MOTION:
+			udroid_wayland_touch_motion(event.a, event.b,
+						    (int32_t) event.code);
+			break;
+		case UDROID_INPUT_TOUCH_UP:
+			udroid_wayland_touch_up((int32_t) event.code);
+			break;
+		case UDROID_INPUT_TOUCH_FRAME:
+			udroid_wayland_touch_frame();
+			break;
+		case UDROID_INPUT_TOUCH_CANCEL:
+			udroid_wayland_touch_cancel();
+			break;
+		case UDROID_INPUT_GESTURE_SWIPE_BEGIN:
+			udroid_input_gestures_swipe_begin(event.code);
+			break;
+		case UDROID_INPUT_GESTURE_SWIPE_UPDATE:
+			udroid_input_gestures_swipe_update(event.a, event.b);
+			break;
+		case UDROID_INPUT_GESTURE_SWIPE_END:
+			udroid_input_gestures_swipe_end(event.pressed);
+			break;
+		case UDROID_INPUT_GESTURE_PINCH_BEGIN:
+			udroid_input_gestures_pinch_begin(event.code);
+			break;
+		case UDROID_INPUT_GESTURE_PINCH_UPDATE:
+			udroid_input_gestures_pinch_update(event.a, event.b,
+							   event.c, event.d);
+			break;
+		case UDROID_INPUT_GESTURE_PINCH_END:
+			udroid_input_gestures_pinch_end(event.pressed);
+			break;
+		case UDROID_INPUT_GESTURE_HOLD_BEGIN:
+			udroid_input_gestures_hold_begin(event.code);
+			break;
+		case UDROID_INPUT_GESTURE_HOLD_END:
+			udroid_input_gestures_hold_end(event.pressed);
+			break;
 		case UDROID_INPUT_TEXT_COMMIT:
 			udroid_text_input_commit_text(event.text ? event.text : "");
 			break;
 		case UDROID_INPUT_TEXT_PREEDIT:
-			udroid_text_input_set_preedit(event.text ? event.text : "");
+			udroid_text_input_set_preedit(
+				event.text ? event.text : "",
+				(int32_t) event.code);
 			break;
 		case UDROID_INPUT_TEXT_DELETE:
 			udroid_text_input_delete_surrounding(event.code,
@@ -417,7 +663,9 @@ input_source_handler(int fd, uint32_t mask, void *data)
 			udroid_text_input_action(event.code);
 			break;
 		case UDROID_INPUT_CLIPBOARD_SET:
-			udroid_clipboard_set_android_text(event.text ? event.text : "");
+			udroid_clipboard_set_android_content(
+				event.text, event.text2, event.text3,
+				event.image, event.image_len, event.text4);
 			break;
 		case UDROID_INPUT_UPDATE_SURFACE:
 			udroid_android_backend_update_surface(
@@ -474,7 +722,10 @@ compositor_thread(void *data)
 		state->stop_source = NULL;
 	}
 	if (state->compositor) {
+		udroid_input_gestures_shutdown();
+		udroid_cursor_shape_shutdown();
 		udroid_text_input_shutdown();
+		udroid_primary_selection_shutdown();
 		udroid_clipboard_shutdown();
 		udroid_android_backend_release_seat();
 		weston_compositor_destroy(state->compositor);
@@ -607,7 +858,10 @@ start_compositor(struct udroid_wayland_state *state, JNIEnv *env,
 		struct weston_seat *seat = udroid_android_backend_get_seat();
 		if (seat) {
 			udroid_clipboard_init(seat);
+			udroid_primary_selection_init(ec, seat);
 			udroid_text_input_init(ec, seat);
+			udroid_cursor_shape_init(ec);
+			udroid_input_gestures_init(ec, seat);
 		}
 	}
 
@@ -679,7 +933,10 @@ cleanup_failed_start(struct udroid_wayland_state *state)
 		state->stop_source = NULL;
 	}
 	if (state->compositor) {
+		udroid_input_gestures_shutdown();
+		udroid_cursor_shape_shutdown();
 		udroid_text_input_shutdown();
+		udroid_primary_selection_shutdown();
 		udroid_clipboard_shutdown();
 		udroid_android_backend_release_seat();
 		weston_compositor_destroy(state->compositor);
@@ -729,18 +986,30 @@ static void
 init_bridge_callbacks(JNIEnv *env, jclass clazz)
 {
 	bridge_class = (*env)->NewGlobalRef(env, clazz);
-	g_clipboard_callback =
-		(*env)->GetStaticMethodID(env, clazz, "onGuestClipboardText",
-					  "(Ljava/lang/String;)V");
+	g_clipboard_callback = (*env)->GetStaticMethodID(
+		env, clazz, "onGuestClipboardContent",
+		"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[BLjava/lang/String;)V");
 	g_text_callback = (*env)->GetStaticMethodID(
 		env, clazz, "onTextInputState",
-		"(ZIILjava/lang/String;IIIIII)V");
+		"(ZIIILjava/lang/String;IIIIII)V");
+	g_cursor_visible_callback = (*env)->GetStaticMethodID(
+		env, clazz, "onPointerCursorVisible", "(Z)V");
+	g_cursor_shape_callback = (*env)->GetStaticMethodID(
+		env, clazz, "onPointerCursorShape", "(I)V");
+	g_text_panel_callback = (*env)->GetStaticMethodID(
+		env, clazz, "onTextInputPanel", "(Z)V");
 	if (!g_clipboard_callback)
 		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
 				    "missing Java clipboard callback");
 	if (!g_text_callback)
 		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
 				    "missing Java text-input callback");
+	if (!g_cursor_visible_callback || !g_cursor_shape_callback)
+		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
+				    "missing Java cursor callback");
+	if (!g_text_panel_callback)
+		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
+				    "missing Java text panel callback");
 }
 
 JNIEXPORT jboolean JNICALL
@@ -881,7 +1150,8 @@ Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativePointerMotionRelat
 
 JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativePointerAxis(
-	JNIEnv *env, jclass clazz, jdouble dx, jdouble dy)
+	JNIEnv *env, jclass clazz, jdouble dx, jdouble dy, jint source,
+	jboolean discrete_x, jint steps_x, jboolean discrete_y, jint steps_y)
 {
 	struct udroid_input_event event = { 0 };
 
@@ -890,6 +1160,11 @@ Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativePointerAxis(
 	event.type = UDROID_INPUT_POINTER_AXIS;
 	event.a = dx;
 	event.b = dy;
+	event.source = (uint32_t) source;
+	event.discrete_x = discrete_x == JNI_TRUE;
+	event.discrete_y = discrete_y == JNI_TRUE;
+	event.steps_x = (int32_t) steps_x;
+	event.steps_y = (int32_t) steps_y;
 	enqueue_input_event(&event);
 }
 
@@ -924,18 +1199,200 @@ Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeKey(JNIEnv *env,
 }
 
 JNIEXPORT void JNICALL
-Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeSetClipboardText(
-	JNIEnv *env, jclass clazz, jstring text)
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTouchDown(
+	JNIEnv *env, jclass clazz, jdouble x, jdouble y, jint id)
 {
 	struct udroid_input_event event = { 0 };
-	char *utf8;
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_TOUCH_DOWN;
+	event.a = x;
+	event.b = y;
+	event.code = (uint32_t) id;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTouchMotion(
+	JNIEnv *env, jclass clazz, jdouble x, jdouble y, jint id)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_TOUCH_MOTION;
+	event.a = x;
+	event.b = y;
+	event.code = (uint32_t) id;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTouchUp(
+	JNIEnv *env, jclass clazz, jint id)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_TOUCH_UP;
+	event.code = (uint32_t) id;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTouchFrame(
+	JNIEnv *env, jclass clazz)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_TOUCH_FRAME;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTouchCancel(
+	JNIEnv *env, jclass clazz)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_TOUCH_CANCEL;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGestureSwipeBegin(
+	JNIEnv *env, jclass clazz, jint fingers)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_GESTURE_SWIPE_BEGIN;
+	event.code = fingers > 0 ? (uint32_t) fingers : 0;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGestureSwipeUpdate(
+	JNIEnv *env, jclass clazz, jdouble dx, jdouble dy)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_GESTURE_SWIPE_UPDATE;
+	event.a = dx;
+	event.b = dy;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGestureSwipeEnd(
+	JNIEnv *env, jclass clazz, jboolean cancelled)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_GESTURE_SWIPE_END;
+	event.pressed = cancelled == JNI_TRUE;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGesturePinchBegin(
+	JNIEnv *env, jclass clazz, jint fingers)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_GESTURE_PINCH_BEGIN;
+	event.code = fingers > 0 ? (uint32_t) fingers : 0;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGesturePinchUpdate(
+	JNIEnv *env, jclass clazz, jdouble dx, jdouble dy, jdouble scale,
+	jdouble rotation)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_GESTURE_PINCH_UPDATE;
+	event.a = dx;
+	event.b = dy;
+	event.c = scale;
+	event.d = rotation;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGesturePinchEnd(
+	JNIEnv *env, jclass clazz, jboolean cancelled)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_GESTURE_PINCH_END;
+	event.pressed = cancelled == JNI_TRUE;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGestureHoldBegin(
+	JNIEnv *env, jclass clazz, jint fingers)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_GESTURE_HOLD_BEGIN;
+	event.code = fingers > 0 ? (uint32_t) fingers : 0;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeGestureHoldEnd(
+	JNIEnv *env, jclass clazz, jboolean cancelled)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_GESTURE_HOLD_END;
+	event.pressed = cancelled == JNI_TRUE;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeSetClipboardContent(
+	JNIEnv *env, jclass clazz, jstring plain, jstring html,
+	jstring uri_list, jstring image_path, jstring image_mime)
+{
+	struct udroid_input_event event = { 0 };
+	char *path;
 
 	(void) clazz;
-	utf8 = jstring_to_utf8(env, text);
-	if (!utf8)
-		return;
 	event.type = UDROID_INPUT_CLIPBOARD_SET;
-	event.text = utf8;
+	event.text = jstring_to_utf8_opt(env, plain);
+	event.text2 = jstring_to_utf8_opt(env, html);
+	event.text3 = jstring_to_utf8_opt(env, uri_list);
+	event.text4 = jstring_to_utf8_opt(env, image_mime);
+	path = jstring_to_utf8_opt(env, image_path);
+	if (path) {
+		event.image = read_file_bytes(path, &event.image_len);
+		free(path);
+	}
 	enqueue_input_event(&event);
 }
 
@@ -944,30 +1401,27 @@ Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTextInputCommit(
 	JNIEnv *env, jclass clazz, jstring text)
 {
 	struct udroid_input_event event = { 0 };
-	char *utf8;
 
 	(void) clazz;
-	utf8 = jstring_to_utf8(env, text);
-	if (!utf8)
-		return;
 	event.type = UDROID_INPUT_TEXT_COMMIT;
-	event.text = utf8;
+	event.text = jstring_to_utf8(env, text);
+	if (!event.text)
+		return;
 	enqueue_input_event(&event);
 }
 
 JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTextInputPreedit(
-	JNIEnv *env, jclass clazz, jstring text)
+	JNIEnv *env, jclass clazz, jstring text, jint cursor_bytes)
 {
 	struct udroid_input_event event = { 0 };
-	char *utf8;
 
 	(void) clazz;
-	utf8 = jstring_to_utf8(env, text);
-	if (!utf8)
-		return;
 	event.type = UDROID_INPUT_TEXT_PREEDIT;
-	event.text = utf8;
+	event.text = jstring_to_utf8(env, text);
+	if (!event.text)
+		return;
+	event.code = cursor_bytes > 0 ? (uint32_t) cursor_bytes : 0;
 	enqueue_input_event(&event);
 }
 

@@ -4,10 +4,12 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <wayland-server.h>
 #include <libweston/libweston.h>
+#include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "shared/helpers.h"
 #include "shared/xalloc.h"
@@ -48,7 +50,8 @@ struct udroid_text_input {
 	int32_t current_height;
 	uint32_t commit_count;
 	uint32_t v1_serial;
-	uint32_t available_actions;
+	uint32_t pending_available_actions;
+	uint32_t current_available_actions;
 	bool panel_visible;
 };
 
@@ -81,6 +84,7 @@ text_input_notify_android(struct udroid_text_input *ti, bool enabled)
 {
 	udroid_bridge_on_text_input_state(
 		enabled, ti->current_hint, ti->current_purpose,
+		ti->current_available_actions,
 		ti->current_surrounding ? ti->current_surrounding : "",
 		ti->current_cursor, ti->current_anchor, ti->current_x,
 		ti->current_y, ti->current_width, ti->current_height);
@@ -272,6 +276,7 @@ text_input_v3_commit(struct wl_client *client, struct wl_resource *resource)
 	(void) client;
 	ti->commit_count++;
 	enabled = ti->pending_enabled;
+	ti->current_available_actions = ti->pending_available_actions;
 
 	if (enabled) {
 		if (host.active && host.active != ti)
@@ -309,13 +314,32 @@ text_input_v3_set_available_actions(struct wl_client *client,
 {
 	struct udroid_text_input *ti = text_input_from_resource(resource);
 	uint32_t *action;
+	uint32_t seen = 0;
 
 	(void) client;
-	ti->available_actions = 0;
+	ti->pending_available_actions = 0;
 	if (!available_actions)
 		return;
-	wl_array_for_each(action, available_actions)
-		ti->available_actions |= *action;
+	wl_array_for_each(action, available_actions) {
+		uint32_t bit;
+		if (*action == 0 || *action > 31) {
+			wl_resource_post_error(
+				resource,
+				ZWP_TEXT_INPUT_V3_ERROR_INVALID_ACTION,
+				"invalid available action %u", *action);
+			return;
+		}
+		bit = 1u << *action;
+		if (seen & bit) {
+			wl_resource_post_error(
+				resource,
+				ZWP_TEXT_INPUT_V3_ERROR_INVALID_ACTION,
+				"duplicate available action %u", *action);
+			return;
+		}
+		seen |= bit;
+		ti->pending_available_actions |= bit;
+	}
 }
 
 static void
@@ -326,6 +350,7 @@ text_input_v3_show_input_panel(struct wl_client *client,
 
 	(void) client;
 	ti->panel_visible = true;
+	udroid_bridge_on_text_input_panel(true);
 	if (ti->enabled)
 		text_input_notify_android(ti, true);
 }
@@ -338,6 +363,7 @@ text_input_v3_hide_input_panel(struct wl_client *client,
 
 	(void) client;
 	ti->panel_visible = false;
+	udroid_bridge_on_text_input_panel(false);
 }
 
 static const struct zwp_text_input_v3_interface text_input_v3_implementation = {
@@ -401,6 +427,7 @@ text_input_v1_show_input_panel(struct wl_client *client,
 
 	(void) client;
 	ti->panel_visible = true;
+	udroid_bridge_on_text_input_panel(true);
 	if (ti->enabled)
 		text_input_notify_android(ti, true);
 }
@@ -413,6 +440,7 @@ text_input_v1_hide_input_panel(struct wl_client *client,
 
 	(void) client;
 	ti->panel_visible = false;
+	udroid_bridge_on_text_input_panel(false);
 }
 
 static void
@@ -744,26 +772,50 @@ udroid_text_input_commit_text(const char *text)
 	}
 }
 
+static uint32_t
+text_input_time_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint32_t) (ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
 void
-udroid_text_input_set_preedit(const char *text)
+udroid_text_input_set_preedit(const char *text, int32_t cursor_bytes)
 {
 	struct udroid_text_input *ti = host.active;
 	size_t length;
+	int32_t cursor;
 
 	if (!ti || !ti->enabled || !ti->resource)
 		return;
 	if (!text)
 		text = "";
 	length = strlen(text);
+	if (cursor_bytes < 0)
+		cursor = 0;
+	else if ((size_t) cursor_bytes > length)
+		cursor = (int32_t) length;
+	else
+		cursor = cursor_bytes;
 	if (ti->v3) {
+		if (wl_resource_get_version(ti->resource) >= 2 && length > 0)
+			zwp_text_input_v3_send_preedit_hint(
+				ti->resource, 0, (uint32_t) length,
+				ZWP_TEXT_INPUT_V3_PREEDIT_HINT_WHOLE);
 		zwp_text_input_v3_send_preedit_string(
-			ti->resource, text, 0, (int32_t) length);
+			ti->resource, text, cursor, cursor);
 		text_input_send_done_if_v3(ti);
 	} else {
+		if (length > 0) {
+			zwp_text_input_v1_send_preedit_styling(
+				ti->resource, 0, (uint32_t) length,
+				ZWP_TEXT_INPUT_V1_PREEDIT_STYLE_DEFAULT);
+			zwp_text_input_v1_send_preedit_cursor(ti->resource,
+							     cursor);
+		}
 		zwp_text_input_v1_send_preedit_string(ti->resource,
 						      ti->v1_serial, text, "");
-		zwp_text_input_v1_send_preedit_cursor(
-			ti->resource, (int32_t) length);
 	}
 }
 
@@ -791,12 +843,33 @@ void
 udroid_text_input_action(uint32_t action)
 {
 	struct udroid_text_input *ti = host.active;
+	uint32_t time;
+	uint32_t key;
 
 	if (!ti || !ti->enabled || !ti->resource)
 		return;
-	if (ti->v3 && wl_resource_get_version(ti->resource) >= 2) {
-		zwp_text_input_v3_send_action(ti->resource, action,
-					      ti->commit_count);
-		text_input_send_done_if_v3(ti);
+	if (ti->v3) {
+		if (wl_resource_get_version(ti->resource) >= 2 &&
+		    action != 0 &&
+		    (ti->current_available_actions & (1u << action))) {
+			zwp_text_input_v3_send_action(ti->resource, action,
+						      ti->commit_count);
+			text_input_send_done_if_v3(ti);
+			return;
+		}
+		if (action == 1) {
+			udroid_wayland_key(28, true);
+			udroid_wayland_key(28, false);
+			text_input_send_done_if_v3(ti);
+		}
+		return;
 	}
+	if (action != 1)
+		return;
+	time = text_input_time_ms();
+	key = XKB_KEY_Return;
+	zwp_text_input_v1_send_keysym(ti->resource, ti->v1_serial, time,
+				      key, WL_KEYBOARD_KEY_STATE_PRESSED, 0);
+	zwp_text_input_v1_send_keysym(ti->resource, ti->v1_serial, time,
+				      key, WL_KEYBOARD_KEY_STATE_RELEASED, 0);
 }

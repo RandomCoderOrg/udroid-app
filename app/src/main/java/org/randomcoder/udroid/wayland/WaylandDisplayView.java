@@ -3,13 +3,17 @@ package org.randomcoder.udroid.wayland;
 import android.content.Context;
 import android.graphics.PixelFormat;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.ViewConfiguration;
+import android.view.WindowInsets;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.ExtractedText;
@@ -22,6 +26,7 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
     public enum TouchMode {
         DIRECT,
         TRACKPAD,
+        TOUCHSCREEN,
     }
 
     public interface Listener {
@@ -33,7 +38,14 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
 
         void onWaylandPointerMotionAbsolute(double x, double y);
 
-        void onWaylandPointerAxis(double dx, double dy);
+        void onWaylandPointerAxis(
+                double dx,
+                double dy,
+                int source,
+                boolean discreteX,
+                int stepsX,
+                boolean discreteY,
+                int stepsY);
 
         void onWaylandPointerButton(int button, boolean pressed);
 
@@ -41,9 +53,35 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
 
         void onWaylandPointerPosition(double x, double y, boolean visible);
 
+        void onWaylandTouchDown(double x, double y, int pointerId);
+
+        void onWaylandTouchMotion(double x, double y, int pointerId);
+
+        void onWaylandTouchUp(int pointerId);
+
+        void onWaylandTouchFrame();
+
+        void onWaylandTouchCancel();
+
+        void onWaylandGestureSwipeBegin(int fingers);
+
+        void onWaylandGestureSwipeUpdate(double dx, double dy);
+
+        void onWaylandGestureSwipeEnd(boolean cancelled);
+
+        void onWaylandGesturePinchBegin(int fingers);
+
+        void onWaylandGesturePinchUpdate(double dx, double dy, double scale, double rotation);
+
+        void onWaylandGesturePinchEnd(boolean cancelled);
+
+        void onWaylandGestureHoldBegin(int fingers);
+
+        void onWaylandGestureHoldEnd(boolean cancelled);
+
         void onWaylandTextCommit(String text);
 
-        void onWaylandTextPreedit(String text);
+        void onWaylandTextPreedit(String text, int cursorBytes);
 
         void onWaylandTextDelete(int beforeBytes, int afterBytes);
 
@@ -51,11 +89,26 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
     }
 
     private static final int BUTTON_LEFT = 272;
+    private static final int BUTTON_RIGHT = 273;
+    private static final int BUTTON_MIDDLE = 274;
+    private static final int BUTTON_BACK = 278;
+    private static final int BUTTON_FORWARD = 277;
     private static final double TRACKPAD_SPEED = 1.25;
     private static final double SCROLL_SCALE = 8.0;
+    private static final double PINCH_THRESHOLD = 0.08;
+    private static final long HOLD_GESTURE_DELAY_MS = 600L;
+
+    private static final int GESTURE_NONE = 0;
+    private static final int GESTURE_TWO_PENDING = 1;
+    private static final int GESTURE_SCROLL = 2;
+    private static final int GESTURE_PINCH = 3;
+    private static final int GESTURE_SWIPE = 4;
+    private static final int GESTURE_HOLD_PENDING = 5;
+    private static final int GESTURE_HOLD = 6;
 
     private final float touchSlop;
     private final InputMethodManager inputMethodManager;
+    private final Handler handler = new Handler(Looper.getMainLooper());
     private Listener listener;
     private TouchMode touchMode = TouchMode.DIRECT;
 
@@ -74,15 +127,28 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
     private float totalY;
     private boolean dragging;
     private boolean pressed;
-    private boolean scrolling;
-    private int scrollPointerId1 = -1;
-    private int scrollPointerId2 = -1;
-    private float lastCentroidX;
-    private float lastCentroidY;
+
+    private int gestureMode = GESTURE_NONE;
+    private int gesturePointerId1 = -1;
+    private int gesturePointerId2 = -1;
+    private int gesturePointerId3 = -1;
+    private float gestureStartCentroidX;
+    private float gestureStartCentroidY;
+    private float gestureLastCentroidX;
+    private float gestureLastCentroidY;
+    private float gestureStartSpan;
+    private float gestureLastSpan;
+    private float gestureStartAngle;
+    private float gestureLastAngle;
+    private boolean gestureCancelled;
+    private Runnable holdRunnable;
 
     private boolean textInputEnabled;
+    private boolean panelVisible = true;
     private int contentHint;
     private int contentPurpose;
+    private int availableActions;
+    private int lastEditorImeOptions = Integer.MIN_VALUE;
     private String surroundingText = "";
     private int cursorChar;
     private int anchorChar;
@@ -150,7 +216,8 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
-        resetGesture();
+        cancelGesture();
+        resetSinglePointer();
         if (listener != null) {
             listener.onWaylandSurfaceDestroyed();
         }
@@ -194,60 +261,392 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
         }
     }
 
-    private void resetGesture() {
+    private void resetSinglePointer() {
         if (pressed) {
             if (listener != null) listener.onWaylandPointerButton(BUTTON_LEFT, false);
             pressed = false;
         }
         activePointerId = -1;
         dragging = false;
-        scrolling = false;
-        scrollPointerId1 = -1;
-        scrollPointerId2 = -1;
         totalX = 0f;
         totalY = 0f;
     }
 
-    private void startScroll(MotionEvent event) {
+    private void cancelHoldRunnable() {
+        if (holdRunnable != null) {
+            handler.removeCallbacks(holdRunnable);
+            holdRunnable = null;
+        }
+    }
+
+    private void cancelGesture() {
+        cancelHoldRunnable();
+        if (gestureMode == GESTURE_PINCH) {
+            if (listener != null) listener.onWaylandGesturePinchEnd(true);
+        } else if (gestureMode == GESTURE_SWIPE) {
+            if (listener != null) listener.onWaylandGestureSwipeEnd(true);
+        } else if (gestureMode == GESTURE_HOLD) {
+            if (listener != null) listener.onWaylandGestureHoldEnd(true);
+        }
+        gestureMode = GESTURE_NONE;
+        gesturePointerId1 = -1;
+        gesturePointerId2 = -1;
+        gesturePointerId3 = -1;
+        gestureCancelled = false;
+    }
+
+    private void resetGesture() {
+        cancelGesture();
+        resetSinglePointer();
+    }
+
+    private static float distance(float x1, float y1, float x2, float y2) {
+        float dx = x2 - x1;
+        float dy = y2 - y1;
+        return (float) Math.sqrt(dx * dx + dy * dy);
+    }
+
+    private void enterTwoFingerGesture(MotionEvent event) {
         if (event.getPointerCount() < 2) return;
         if (pressed) {
             if (listener != null) listener.onWaylandPointerButton(BUTTON_LEFT, false);
             pressed = false;
         }
-        scrolling = true;
         dragging = false;
-        scrollPointerId1 = event.getPointerId(0);
-        scrollPointerId2 = event.getPointerId(1);
+        activePointerId = -1;
+        gestureMode = GESTURE_TWO_PENDING;
+        gesturePointerId1 = event.getPointerId(0);
+        gesturePointerId2 = event.getPointerId(1);
+        gesturePointerId3 = -1;
         float x0 = event.getX(0);
         float y0 = event.getY(0);
         float x1 = event.getX(1);
         float y1 = event.getY(1);
-        lastCentroidX = (x0 + x1) / 2f;
-        lastCentroidY = (y0 + y1) / 2f;
+        gestureStartCentroidX = (x0 + x1) / 2f;
+        gestureStartCentroidY = (y0 + y1) / 2f;
+        gestureLastCentroidX = gestureStartCentroidX;
+        gestureLastCentroidY = gestureStartCentroidY;
+        gestureStartSpan = Math.max(1f, distance(x0, y0, x1, y1));
+        gestureLastSpan = gestureStartSpan;
+        gestureStartAngle = (float) Math.atan2(y1 - y0, x1 - x0);
+        gestureLastAngle = gestureStartAngle;
+        gestureCancelled = false;
     }
 
-    private void updateScroll(MotionEvent event) {
-        int index1 = event.findPointerIndex(scrollPointerId1);
-        int index2 = event.findPointerIndex(scrollPointerId2);
+    private void enterThreeFingerGesture(MotionEvent event) {
+        cancelGesture();
+        if (event.getPointerCount() < 3) return;
+        if (pressed) {
+            if (listener != null) listener.onWaylandPointerButton(BUTTON_LEFT, false);
+            pressed = false;
+        }
+        dragging = false;
+        activePointerId = -1;
+        gestureMode = GESTURE_HOLD_PENDING;
+        gesturePointerId1 = event.getPointerId(0);
+        gesturePointerId2 = event.getPointerId(1);
+        gesturePointerId3 = event.getPointerId(2);
+        float x0 = event.getX(0);
+        float y0 = event.getY(0);
+        float x1 = event.getX(1);
+        float y1 = event.getY(1);
+        float x2 = event.getX(2);
+        float y2 = event.getY(2);
+        gestureStartCentroidX = (x0 + x1 + x2) / 3f;
+        gestureStartCentroidY = (y0 + y1 + y2) / 3f;
+        gestureLastCentroidX = gestureStartCentroidX;
+        gestureLastCentroidY = gestureStartCentroidY;
+        gestureCancelled = false;
+        holdRunnable =
+                () -> {
+                    holdRunnable = null;
+                    if (gestureMode != GESTURE_HOLD_PENDING || listener == null) return;
+                    gestureMode = GESTURE_HOLD;
+                    listener.onWaylandGestureHoldBegin(3);
+                };
+        handler.postDelayed(holdRunnable, HOLD_GESTURE_DELAY_MS);
+    }
+
+    private void updateTwoFingerGesture(MotionEvent event) {
+        int index1 = event.findPointerIndex(gesturePointerId1);
+        int index2 = event.findPointerIndex(gesturePointerId2);
         if (index1 < 0 || index2 < 0) return;
-        float centroidX = (event.getX(index1) + event.getX(index2)) / 2f;
-        float centroidY = (event.getY(index1) + event.getY(index2)) / 2f;
-        float dx = centroidX - lastCentroidX;
-        float dy = centroidY - lastCentroidY;
-        lastCentroidX = centroidX;
-        lastCentroidY = centroidY;
-        if (dx != 0f || dy != 0f) {
-            if (listener != null) {
-                listener.onWaylandPointerAxis(dx / SCROLL_SCALE, -dy / SCROLL_SCALE);
+        float x0 = event.getX(index1);
+        float y0 = event.getY(index1);
+        float x1 = event.getX(index2);
+        float y1 = event.getY(index2);
+        float centroidX = (x0 + x1) / 2f;
+        float centroidY = (y0 + y1) / 2f;
+        float span = Math.max(1f, distance(x0, y0, x1, y1));
+        float angle = (float) Math.atan2(y1 - y0, x1 - x0);
+        if (gestureMode == GESTURE_TWO_PENDING) {
+            float totalDx = centroidX - gestureStartCentroidX;
+            float totalDy = centroidY - gestureStartCentroidY;
+            float centroidTravel = (float) Math.hypot(totalDx, totalDy);
+            float spanDelta = Math.abs(span - gestureStartSpan);
+            float scaleDelta = spanDelta / gestureStartSpan;
+            if (centroidTravel <= touchSlop && spanDelta <= touchSlop) return;
+            if (scaleDelta >= PINCH_THRESHOLD && spanDelta > touchSlop) {
+                gestureMode = GESTURE_PINCH;
+                if (listener != null && gesturePointerId3 == -1) {
+                    listener.onWaylandGesturePinchBegin(2);
+                }
+            } else {
+                gestureMode = GESTURE_SCROLL;
             }
         }
+        if (gestureMode == GESTURE_PINCH) {
+            double dx = centroidX - gestureLastCentroidX;
+            double dy = centroidY - gestureLastCentroidY;
+            double scale = span / gestureStartSpan;
+            double rotation = Math.toDegrees(angle - gestureLastAngle);
+            if (listener != null) {
+                listener.onWaylandGesturePinchUpdate(dx, dy, scale, rotation);
+            }
+            gestureLastCentroidX = centroidX;
+            gestureLastCentroidY = centroidY;
+            gestureLastSpan = span;
+            gestureLastAngle = angle;
+        } else if (gestureMode == GESTURE_SCROLL) {
+            double dx = centroidX - gestureLastCentroidX;
+            double dy = centroidY - gestureLastCentroidY;
+            if (dx != 0.0 || dy != 0.0) {
+                if (listener != null) {
+                    listener.onWaylandPointerAxis(
+                            dx / SCROLL_SCALE,
+                            -dy / SCROLL_SCALE,
+                            WaylandServerProtocol.AXIS_SOURCE_FINGER,
+                            false,
+                            0,
+                            false,
+                            0);
+                }
+            }
+            gestureLastCentroidX = centroidX;
+            gestureLastCentroidY = centroidY;
+            gestureLastSpan = span;
+            gestureLastAngle = angle;
+        }
+    }
+
+    private void updateThreeFingerGesture(MotionEvent event) {
+        int index1 = event.findPointerIndex(gesturePointerId1);
+        int index2 = event.findPointerIndex(gesturePointerId2);
+        int index3 = event.findPointerIndex(gesturePointerId3);
+        if (index1 < 0 || index2 < 0 || index3 < 0) return;
+        float x0 = event.getX(index1);
+        float y0 = event.getY(index1);
+        float x1 = event.getX(index2);
+        float y1 = event.getY(index2);
+        float x2 = event.getX(index3);
+        float y2 = event.getY(index3);
+        float centroidX = (x0 + x1 + x2) / 3f;
+        float centroidY = (y0 + y1 + y2) / 3f;
+        float totalDx = centroidX - gestureStartCentroidX;
+        float totalDy = centroidY - gestureStartCentroidY;
+        if (gestureMode == GESTURE_HOLD_PENDING) {
+            if (Math.hypot(totalDx, totalDy) <= touchSlop) return;
+            cancelHoldRunnable();
+            gestureMode = GESTURE_SWIPE;
+            if (listener != null) listener.onWaylandGestureSwipeBegin(3);
+        }
+        if (gestureMode == GESTURE_HOLD) {
+            return;
+        }
+        if (gestureMode == GESTURE_SWIPE) {
+            double dx = centroidX - gestureLastCentroidX;
+            double dy = centroidY - gestureLastCentroidY;
+            if (dx != 0.0 || dy != 0.0) {
+                if (listener != null) listener.onWaylandGestureSwipeUpdate(dx, dy);
+            }
+            gestureLastCentroidX = centroidX;
+            gestureLastCentroidY = centroidY;
+        }
+    }
+
+    private void endTwoFingerGestureIfNeeded(MotionEvent event) {
+        if (gestureMode == GESTURE_SCROLL) {
+            gestureMode = GESTURE_NONE;
+        } else if (gestureMode == GESTURE_PINCH) {
+            if (listener != null) listener.onWaylandGesturePinchEnd(false);
+            gestureMode = GESTURE_NONE;
+        }
+        if (event.getPointerCount() <= 1) {
+            gestureMode = GESTURE_NONE;
+        }
+        activePointerId = -1;
+    }
+
+    private void endThreeFingerGestureIfNeeded() {
+        cancelHoldRunnable();
+        if (gestureMode == GESTURE_HOLD) {
+            if (listener != null) listener.onWaylandGestureHoldEnd(false);
+        } else if (gestureMode == GESTURE_SWIPE) {
+            if (listener != null) listener.onWaylandGestureSwipeEnd(false);
+        }
+        gestureMode = GESTURE_NONE;
+        activePointerId = -1;
+    }
+
+    private boolean handleRawTouchEvent(MotionEvent event) {
+        if (listener == null) return true;
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN:
+                {
+                    int index = event.getActionIndex();
+                    listener.onWaylandTouchDown(
+                            event.getX(index),
+                            event.getY(index),
+                            event.getPointerId(index));
+                    listener.onWaylandTouchFrame();
+                    return true;
+                }
+            case MotionEvent.ACTION_MOVE:
+                for (int i = 0; i < event.getPointerCount(); i++) {
+                    listener.onWaylandTouchMotion(
+                            event.getX(i), event.getY(i), event.getPointerId(i));
+                }
+                listener.onWaylandTouchFrame();
+                return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP:
+                listener.onWaylandTouchUp(event.getPointerId(event.getActionIndex()));
+                listener.onWaylandTouchFrame();
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                listener.onWaylandTouchCancel();
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private static int mouseButtonToEvdev(int androidButton) {
+        if (androidButton == MotionEvent.BUTTON_SECONDARY) return BUTTON_RIGHT;
+        if (androidButton == MotionEvent.BUTTON_TERTIARY) return BUTTON_MIDDLE;
+        if (androidButton == MotionEvent.BUTTON_BACK) return BUTTON_BACK;
+        if (androidButton == MotionEvent.BUTTON_FORWARD) return BUTTON_FORWARD;
+        return BUTTON_LEFT;
+    }
+
+    private boolean handleMouseTouchEvent(MotionEvent event) {
+        if (listener == null) return true;
+        int x = (int) event.getX();
+        int y = (int) event.getY();
+        pointerX = clamp(event.getX(), 0.0, viewportWidth > 0 ? viewportWidth : getWidth());
+        pointerY = clamp(event.getY(), 0.0, viewportHeight > 0 ? viewportHeight : getHeight());
+        ensurePointerInitialized();
+        listener.onWaylandPointerMotionAbsolute(pointerX, pointerY);
+        notifyPointerPosition(pointerX, pointerY, true);
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_BUTTON_PRESS:
+            case MotionEvent.ACTION_DOWN:
+                {
+                    int button = event.getActionButton();
+                    if (button == 0) button = MotionEvent.BUTTON_PRIMARY;
+                    listener.onWaylandPointerButton(mouseButtonToEvdev(button), true);
+                    return true;
+                }
+            case MotionEvent.ACTION_BUTTON_RELEASE:
+            case MotionEvent.ACTION_UP:
+                {
+                    int button = event.getActionButton();
+                    if (button == 0) button = MotionEvent.BUTTON_PRIMARY;
+                    listener.onWaylandPointerButton(mouseButtonToEvdev(button), false);
+                    return true;
+                }
+            case MotionEvent.ACTION_MOVE:
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private boolean handleMouseGenericMotion(MotionEvent event) {
+        if (listener == null) return false;
+        ensurePointerInitialized();
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_HOVER_ENTER
+                || action == MotionEvent.ACTION_HOVER_MOVE
+                || action == MotionEvent.ACTION_MOVE) {
+            pointerX = clamp(event.getX(), 0.0, viewportWidth);
+            pointerY = clamp(event.getY(), 0.0, viewportHeight);
+            listener.onWaylandPointerMotionAbsolute(pointerX, pointerY);
+            notifyPointerPosition(pointerX, pointerY, true);
+            return true;
+        }
+        if (action == MotionEvent.ACTION_SCROLL) {
+            float hscroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL);
+            float vscroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            if (hscroll == 0f && vscroll == 0f) return true;
+            double horizontal = hscroll;
+            double vertical = -vscroll;
+            int stepsX = Math.round(hscroll);
+            int stepsY = Math.round(-vscroll);
+            listener.onWaylandPointerAxis(
+                    horizontal,
+                    vertical,
+                    WaylandServerProtocol.AXIS_SOURCE_WHEEL,
+                    stepsX != 0,
+                    stepsX,
+                    stepsY != 0,
+                    stepsY);
+            return true;
+        }
+        if (action == MotionEvent.ACTION_BUTTON_PRESS
+                || action == MotionEvent.ACTION_BUTTON_RELEASE) {
+            return handleMouseTouchEvent(event);
+        }
+        return false;
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)
+                || event.isFromSource(InputDevice.SOURCE_TOUCHPAD)
+                || event.isFromSource(InputDevice.SOURCE_TRACKBALL)) {
+            if (handleMouseGenericMotion(event)) return true;
+        }
+        return super.onGenericMotionEvent(event);
+    }
+
+    @Override
+    public boolean onHoverEvent(MotionEvent event) {
+        if (listener != null
+                && (event.isFromSource(InputDevice.SOURCE_MOUSE)
+                        || event.isFromSource(InputDevice.SOURCE_STYLUS))) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_HOVER_ENTER
+                    || action == MotionEvent.ACTION_HOVER_MOVE) {
+                ensurePointerInitialized();
+                pointerX = clamp(event.getX(), 0.0, viewportWidth);
+                pointerY = clamp(event.getY(), 0.0, viewportHeight);
+                listener.onWaylandPointerMotionAbsolute(pointerX, pointerY);
+                notifyPointerPosition(pointerX, pointerY, true);
+                return true;
+            }
+            if (action == MotionEvent.ACTION_HOVER_EXIT) {
+                notifyPointerPosition(pointerX, pointerY, false);
+                return true;
+            }
+        }
+        return super.onHoverEvent(event);
     }
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (listener == null) return super.onTouchEvent(event);
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)
+                || event.isFromSource(InputDevice.SOURCE_TOUCHPAD)
+                || event.isFromSource(InputDevice.SOURCE_TRACKBALL)) {
+            return handleMouseTouchEvent(event);
+        }
+        if (touchMode == TouchMode.TOUCHSCREEN) {
+            return handleRawTouchEvent(event);
+        }
         switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN: {
+            case MotionEvent.ACTION_DOWN:
                 resetGesture();
                 activePointerId = event.getPointerId(0);
                 float x = event.getX(0);
@@ -269,34 +668,43 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
                     notifyPointerPosition(pointerX, pointerY, true);
                 }
                 return true;
-            }
-            case MotionEvent.ACTION_POINTER_DOWN: {
-                if (event.getPointerCount() >= 2 && !scrolling && !pressed) {
-                    startScroll(event);
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (event.getPointerCount() >= 3) {
+                    enterThreeFingerGesture(event);
+                } else if (event.getPointerCount() == 2 && gestureMode == GESTURE_NONE) {
+                    enterTwoFingerGesture(event);
                 }
                 return true;
-            }
-            case MotionEvent.ACTION_MOVE: {
-                if (scrolling) {
-                    updateScroll(event);
+            case MotionEvent.ACTION_MOVE:
+                if (gesturePointerId3 != -1
+                        && (gestureMode == GESTURE_HOLD_PENDING
+                                || gestureMode == GESTURE_HOLD
+                                || gestureMode == GESTURE_SWIPE)) {
+                    updateThreeFingerGesture(event);
+                    return true;
+                }
+                if (gestureMode == GESTURE_TWO_PENDING
+                        || gestureMode == GESTURE_SCROLL
+                        || gestureMode == GESTURE_PINCH) {
+                    updateTwoFingerGesture(event);
                     return true;
                 }
                 int index = event.findPointerIndex(activePointerId);
                 if (index < 0) return true;
-                float x = event.getX(index);
-                float y = event.getY(index);
-                float dx = x - lastX;
-                float dy = y - lastY;
-                lastX = x;
-                lastY = y;
+                float mx = event.getX(index);
+                float my = event.getY(index);
+                float dx = mx - lastX;
+                float dy = my - lastY;
+                lastX = mx;
+                lastY = my;
                 totalX += dx;
                 totalY += dy;
                 if (!dragging && totalX * totalX + totalY * totalY > touchSlop * touchSlop) {
                     dragging = true;
                 }
                 if (touchMode == TouchMode.DIRECT) {
-                    pointerX = clamp(x, 0.0, viewportWidth);
-                    pointerY = clamp(y, 0.0, viewportHeight);
+                    pointerX = clamp(mx, 0.0, viewportWidth);
+                    pointerY = clamp(my, 0.0, viewportHeight);
                     listener.onWaylandPointerMotionAbsolute(pointerX, pointerY);
                     if (dragging && !pressed) {
                         pressed = true;
@@ -311,29 +719,40 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
                     notifyPointerPosition(pointerX, pointerY, true);
                 }
                 return true;
-            }
-            case MotionEvent.ACTION_POINTER_UP: {
-                if (scrolling) {
-                    scrolling = false;
-                    activePointerId = -1;
+            case MotionEvent.ACTION_POINTER_UP:
+                if (gesturePointerId3 != -1
+                        && (gestureMode == GESTURE_HOLD_PENDING
+                                || gestureMode == GESTURE_HOLD
+                                || gestureMode == GESTURE_SWIPE)) {
+                    if (event.getPointerCount() <= 3) {
+                        endThreeFingerGestureIfNeeded();
+                    }
+                } else if (gestureMode == GESTURE_TWO_PENDING
+                        || gestureMode == GESTURE_SCROLL
+                        || gestureMode == GESTURE_PINCH) {
+                    endTwoFingerGestureIfNeeded(event);
                 }
                 return true;
-            }
-            case MotionEvent.ACTION_UP: {
-                if (scrolling) {
+            case MotionEvent.ACTION_UP:
+                if (gestureMode != GESTURE_NONE) {
+                    if (gesturePointerId3 != -1) {
+                        endThreeFingerGestureIfNeeded();
+                    } else {
+                        endTwoFingerGestureIfNeeded(event);
+                    }
                     resetGesture();
                     return true;
                 }
-                int index = event.findPointerIndex(activePointerId);
-                if (index < 0) {
+                int upIndex = event.findPointerIndex(activePointerId);
+                if (upIndex < 0) {
                     resetGesture();
                     return true;
                 }
-                float x = event.getX(index);
-                float y = event.getY(index);
+                float ux = event.getX(upIndex);
+                float uy = event.getY(upIndex);
                 if (touchMode == TouchMode.DIRECT) {
-                    pointerX = clamp(x, 0.0, viewportWidth);
-                    pointerY = clamp(y, 0.0, viewportHeight);
+                    pointerX = clamp(ux, 0.0, viewportWidth);
+                    pointerY = clamp(uy, 0.0, viewportHeight);
                     listener.onWaylandPointerMotionAbsolute(pointerX, pointerY);
                     notifyPointerPosition(pointerX, pointerY, false);
                     if (pressed) {
@@ -349,11 +768,9 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
                 }
                 resetGesture();
                 return true;
-            }
-            case MotionEvent.ACTION_CANCEL: {
+            case MotionEvent.ACTION_CANCEL:
                 resetGesture();
                 return true;
-            }
             default:
                 return true;
         }
@@ -411,6 +828,7 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
             case KeyEvent.KEYCODE_LEFT_BRACKET: return 26;
             case KeyEvent.KEYCODE_RIGHT_BRACKET: return 27;
             case KeyEvent.KEYCODE_ENTER: return 28;
+            case KeyEvent.KEYCODE_NUMPAD_ENTER: return 96;
             case KeyEvent.KEYCODE_CTRL_LEFT: return 29;
             case KeyEvent.KEYCODE_A: return 30;
             case KeyEvent.KEYCODE_S: return 31;
@@ -454,6 +872,10 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
             case KeyEvent.KEYCODE_SCROLL_LOCK: return 70;
             case KeyEvent.KEYCODE_F11: return 87;
             case KeyEvent.KEYCODE_F12: return 88;
+            case KeyEvent.KEYCODE_SYSRQ: return 99;
+            case KeyEvent.KEYCODE_BREAK: return 119;
+            case KeyEvent.KEYCODE_META_LEFT: return 125;
+            case KeyEvent.KEYCODE_META_RIGHT: return 126;
             case KeyEvent.KEYCODE_CTRL_RIGHT: return 97;
             case KeyEvent.KEYCODE_ALT_RIGHT: return 100;
             case KeyEvent.KEYCODE_MOVE_HOME: return 102;
@@ -467,14 +889,77 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
             case KeyEvent.KEYCODE_INSERT: return 110;
             case KeyEvent.KEYCODE_FORWARD_DEL: return 111;
             case KeyEvent.KEYCODE_DPAD_CENTER: return 28;
+            case KeyEvent.KEYCODE_NUMPAD_0: return 82;
+            case KeyEvent.KEYCODE_NUMPAD_1: return 79;
+            case KeyEvent.KEYCODE_NUMPAD_2: return 80;
+            case KeyEvent.KEYCODE_NUMPAD_3: return 81;
+            case KeyEvent.KEYCODE_NUMPAD_4: return 75;
+            case KeyEvent.KEYCODE_NUMPAD_5: return 76;
+            case KeyEvent.KEYCODE_NUMPAD_6: return 77;
+            case KeyEvent.KEYCODE_NUMPAD_7: return 71;
+            case KeyEvent.KEYCODE_NUMPAD_8: return 72;
+            case KeyEvent.KEYCODE_NUMPAD_9: return 73;
+            case KeyEvent.KEYCODE_NUMPAD_ADD: return 78;
+            case KeyEvent.KEYCODE_NUMPAD_SUBTRACT: return 74;
+            case KeyEvent.KEYCODE_NUMPAD_MULTIPLY: return 55;
+            case KeyEvent.KEYCODE_NUMPAD_DIVIDE: return 98;
+            case KeyEvent.KEYCODE_NUMPAD_DOT: return 83;
             default: return -1;
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean isSoftKeyboardVisible() {
+        WindowInsets insets = getRootWindowInsets();
+        if (insets == null) {
+            return inputMethodManager.isAcceptingText();
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return insets.isVisible(WindowInsets.Type.ime());
+        }
+        return insets.getSystemWindowInsetBottom() > 0;
+    }
+
+    public void toggleSoftKeyboard() {
+        requestFocus();
+        if (isSoftKeyboardVisible()) {
+            inputMethodManager.hideSoftInputFromWindow(getWindowToken(), 0);
+            return;
+        }
+        inputMethodManager.restartInput(this);
+        post(
+                () -> {
+                    if (getWindowToken() != null) {
+                        inputMethodManager.showSoftInput(
+                                this, InputMethodManager.SHOW_IMPLICIT);
+                    }
+                });
+    }
+
+    public void onTextInputPanel(boolean show) {
+        panelVisible = show;
+        if (!show) {
+            postedHideKeyboard();
+        } else if (textInputEnabled) {
+            postedShowKeyboard();
+        }
+    }
+
+    private void postedShowKeyboard() {
+        post(
+                () -> {
+                    if (!textInputEnabled || getWindowToken() == null) return;
+                    requestFocus();
+                    inputMethodManager.showSoftInput(
+                            this, InputMethodManager.SHOW_IMPLICIT);
+                });
     }
 
     public void onTextInputState(
             boolean enabled,
             int hint,
             int purpose,
+            int actions,
             String surrounding,
             int cursorByte,
             int anchorByte,
@@ -485,15 +970,12 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
         boolean becameEnabled = enabled && !textInputEnabled;
         contentHint = hint;
         contentPurpose = purpose;
+        availableActions = actions;
         cursorRectX = x;
         cursorRectY = y;
         cursorRectWidth = width;
         cursorRectHeight = height;
-        if (surrounding != null) {
-            surroundingText = surrounding;
-        } else {
-            surroundingText = "";
-        }
+        surroundingText = surrounding != null ? surrounding : "";
         cursorChar = byteOffsetToCharOffset(surroundingText, cursorByte);
         anchorChar = byteOffsetToCharOffset(surroundingText, anchorByte);
         composingText = "";
@@ -501,19 +983,25 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
         if (enabled) {
             requestFocus();
             int mappedType = mapInputType(hint, purpose);
+            int mappedImeOptions = mapImeOptions(actions);
             boolean typeChanged = mappedType != lastEditorInputType;
+            boolean optionsChanged = mappedImeOptions != lastEditorImeOptions;
             lastEditorInputType = mappedType;
-            post(
-                    () -> {
-                        if (!enabled || getWindowToken() == null) return;
-                        if (becameEnabled || typeChanged) {
-                            inputMethodManager.restartInput(this);
-                        }
-                        inputMethodManager.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
-                    });
+            lastEditorImeOptions = mappedImeOptions;
+            if (panelVisible) {
+                post(
+                        () -> {
+                            if (!textInputEnabled || getWindowToken() == null) return;
+                            if (becameEnabled || typeChanged || optionsChanged) {
+                                inputMethodManager.restartInput(this);
+                            }
+                            inputMethodManager.showSoftInput(
+                                    this, InputMethodManager.SHOW_IMPLICIT);
+                        });
+            }
         } else {
             composingText = "";
-            postedHideKeyBoard();
+            postedHideKeyboard();
         }
     }
 
@@ -521,7 +1009,7 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
         resetGesture();
     }
 
-    private void postedHideKeyBoard() {
+    private void postedHideKeyboard() {
         post(
                 () -> {
                     if (getWindowToken() != null) {
@@ -572,11 +1060,21 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
         return type;
     }
 
+    private static int mapImeOptions(int actions) {
+        return ((actions & (1 << 1)) != 0 ? EditorInfo.IME_ACTION_DONE : EditorInfo.IME_ACTION_NONE)
+                | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+    }
+
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-        outAttrs.inputType = mapInputType(contentHint, contentPurpose);
+        outAttrs.inputType =
+                textInputEnabled
+                        ? mapInputType(contentHint, contentPurpose)
+                        : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         outAttrs.imeOptions =
-                EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+                textInputEnabled
+                        ? mapImeOptions(availableActions)
+                        : (EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_FULLSCREEN);
         outAttrs.initialSelStart = Math.min(cursorChar, surroundingText.length());
         outAttrs.initialSelEnd = Math.min(anchorChar, surroundingText.length());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -613,6 +1111,97 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
         return 4;
     }
 
+    private int composingCursorOffset(String text, int newCursorPosition) {
+        int length = text.length();
+        if (newCursorPosition > 0) {
+            return Math.max(0, Math.min(length, length + newCursorPosition - 1));
+        }
+        return Math.max(0, Math.min(length, newCursorPosition));
+    }
+
+    private void onComposingText(String text, int newCursorPosition) {
+        composingText = text;
+        int cursorOffset = composingCursorOffset(text, newCursorPosition);
+        int cursorBytes = charOffsetToByteOffset(text, cursorOffset);
+        if (listener != null) listener.onWaylandTextPreedit(text, cursorBytes);
+    }
+
+    private boolean rawKey(int key, boolean shift) {
+        if (listener == null) return false;
+        if (shift) listener.onWaylandKey(42, true);
+        listener.onWaylandKey(key, true);
+        listener.onWaylandKey(key, false);
+        if (shift) listener.onWaylandKey(42, false);
+        return true;
+    }
+
+    private boolean sendRawCharacter(int codePoint) {
+        if (codePoint == '\n' || codePoint == '\r') return rawKey(28, false);
+        if (codePoint == '\t') return rawKey(15, false);
+        if (codePoint == '\b') return rawKey(14, false);
+        if (codePoint == ' ') return rawKey(57, false);
+        if (codePoint >= 'a' && codePoint <= 'z') {
+            int[] letters = {
+                30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50,
+                49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44
+            };
+            return rawKey(letters[codePoint - 'a'], false);
+        }
+        if (codePoint >= 'A' && codePoint <= 'Z') {
+            int[] letters = {
+                30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50,
+                49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44
+            };
+            return rawKey(letters[codePoint - 'A'], true);
+        }
+        if (codePoint >= '1' && codePoint <= '9')
+            return rawKey(1 + (codePoint - '0'), false);
+        if (codePoint == '0') return rawKey(11, false);
+        switch (codePoint) {
+            case '!': return rawKey(2, true);
+            case '@': return rawKey(3, true);
+            case '#': return rawKey(4, true);
+            case '$': return rawKey(5, true);
+            case '%': return rawKey(6, true);
+            case '^': return rawKey(7, true);
+            case '&': return rawKey(8, true);
+            case '*': return rawKey(9, true);
+            case '(': return rawKey(10, true);
+            case ')': return rawKey(11, true);
+            case '-': return rawKey(12, false);
+            case '_': return rawKey(12, true);
+            case '=': return rawKey(13, false);
+            case '+': return rawKey(13, true);
+            case '[': return rawKey(26, false);
+            case '{': return rawKey(26, true);
+            case ']': return rawKey(27, false);
+            case '}': return rawKey(27, true);
+            case '\\': return rawKey(43, false);
+            case '|': return rawKey(43, true);
+            case ';': return rawKey(39, false);
+            case ':': return rawKey(39, true);
+            case '\'': return rawKey(40, false);
+            case '"': return rawKey(40, true);
+            case '`': return rawKey(41, false);
+            case '~': return rawKey(41, true);
+            case ',': return rawKey(51, false);
+            case '<': return rawKey(51, true);
+            case '.': return rawKey(52, false);
+            case '>': return rawKey(52, true);
+            case '/': return rawKey(53, false);
+            case '?': return rawKey(53, true);
+            default: return false;
+        }
+    }
+
+    private void synthesizeRawText(String text) {
+        for (int i = 0; i < text.length(); ) {
+            int codepoint = text.codePointAt(i);
+            i += Character.charCount(codepoint);
+            sendRawCharacter(codepoint);
+        }
+    }
+
     private static final class WaylandInputConnection extends BaseInputConnection {
         private final WaylandDisplayView view;
 
@@ -624,38 +1213,43 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
         @Override
         public boolean commitText(CharSequence text, int newCursorPosition) {
             String committed = text == null ? "" : text.toString();
-            view.applyCommitText(committed);
+            if (view.textInputEnabled) {
+                view.applyCommitText(committed, newCursorPosition);
+            } else {
+                view.synthesizeRawText(committed);
+            }
             return true;
         }
 
         @Override
         public boolean setComposingText(CharSequence text, int newCursorPosition) {
+            if (!view.textInputEnabled) return true;
             String composed = text == null ? "" : text.toString();
-            view.composingText = composed;
-            if (view.listener != null) view.listener.onWaylandTextPreedit(composed);
+            view.onComposingText(composed, newCursorPosition);
             return true;
         }
 
         @Override
         public boolean finishComposingText() {
+            if (!view.textInputEnabled) return true;
             if (!view.composingText.isEmpty()) {
                 String committed = view.composingText;
-                view.applyCommitText(committed);
+                view.applyCommitText(committed, 1);
             } else {
-                if (view.listener != null) view.listener.onWaylandTextPreedit("");
+                if (view.listener != null) view.listener.onWaylandTextPreedit("", 0);
             }
             return true;
         }
 
         @Override
         public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-            view.deleteSurrounding(beforeLength, afterLength);
+            view.deleteSurrounding(beforeLength, afterLength, false);
             return true;
         }
 
         @Override
         public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
-            view.deleteSurrounding(beforeLength, afterLength);
+            view.deleteSurrounding(beforeLength, afterLength, true);
             return true;
         }
 
@@ -671,6 +1265,10 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
 
         @Override
         public boolean performEditorAction(int actionCode) {
+            if (!view.textInputEnabled) {
+                view.rawKey(28, false);
+                return true;
+            }
             if (view.listener != null) view.listener.onWaylandTextAction(1);
             return true;
         }
@@ -732,7 +1330,7 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
         return surroundingText.substring(cursor);
     }
 
-    private void applyCommitText(String text) {
+    private void applyCommitText(String text, int newCursorPosition) {
         int start = Math.max(0, Math.min(cursorChar, surroundingText.length()));
         int end = Math.max(0, Math.min(anchorChar, surroundingText.length()));
         if (start > end) {
@@ -740,33 +1338,72 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
             start = end;
             end = swap;
         }
-        String updated =
+        surroundingText =
                 surroundingText.substring(0, start) + text + surroundingText.substring(end);
-        surroundingText = updated;
-        cursorChar = start + text.length();
+        int cursor;
+        if (newCursorPosition > 0) {
+            cursor = start + text.length() + newCursorPosition - 1;
+        } else {
+            cursor = start + newCursorPosition;
+        }
+        cursorChar = Math.max(start, Math.min(start + text.length(), cursor));
         anchorChar = cursorChar;
         composingText = "";
         if (listener != null) listener.onWaylandTextCommit(text);
     }
 
-    private void deleteSurrounding(int beforeChars, int afterChars) {
+    private void deleteSurrounding(int before, int after, boolean codePoints) {
+        if (!textInputEnabled) {
+            for (int i = 0; i < before; i++) rawKey(14, false);
+            for (int i = 0; i < after; i++) rawKey(111, false);
+            return;
+        }
         int cursor = Math.max(0, Math.min(cursorChar, surroundingText.length()));
-        int start = Math.max(0, cursor - Math.max(0, beforeChars));
-        int end = Math.min(surroundingText.length(), cursor + Math.max(0, afterChars));
+        int start;
+        int end;
+        if (codePoints) {
+            start = offsetByCodePoints(surroundingText, cursor, -Math.max(0, before));
+            end = offsetByCodePoints(surroundingText, cursor, Math.max(0, after));
+        } else {
+            start = Math.max(0, cursor - Math.max(0, before));
+            end = Math.min(surroundingText.length(), cursor + Math.max(0, after));
+        }
         if (start == end) {
             if (listener != null) {
-                listener.onWaylandTextDelete(Math.max(0, beforeChars), Math.max(0, afterChars));
+                listener.onWaylandTextDelete(
+                        Math.max(0, before), Math.max(0, after));
             }
             return;
         }
-        int beforeBytes = charOffsetToByteOffset(surroundingText, cursor)
-                - charOffsetToByteOffset(surroundingText, start);
-        int afterBytes = charOffsetToByteOffset(surroundingText, end)
-                - charOffsetToByteOffset(surroundingText, cursor);
-        surroundingText = surroundingText.substring(0, start) + surroundingText.substring(end);
+        int beforeBytes =
+                charOffsetToByteOffset(surroundingText, cursor)
+                        - charOffsetToByteOffset(surroundingText, start);
+        int afterBytes =
+                charOffsetToByteOffset(surroundingText, end)
+                        - charOffsetToByteOffset(surroundingText, cursor);
+        surroundingText =
+                surroundingText.substring(0, start) + surroundingText.substring(end);
         cursorChar = start;
         anchorChar = start;
         composingText = "";
         if (listener != null) listener.onWaylandTextDelete(beforeBytes, afterBytes);
+    }
+
+    private static int offsetByCodePoints(String text, int offset, int codePointDelta) {
+        int clamped = Math.max(0, Math.min(offset, text.length()));
+        if (codePointDelta == 0) return clamped;
+        int count = 0;
+        if (codePointDelta < 0) {
+            while (count > codePointDelta && clamped > 0) {
+                clamped = text.offsetByCodePoints(clamped, -1);
+                count--;
+            }
+        } else {
+            while (count < codePointDelta && clamped < text.length()) {
+                clamped = text.offsetByCodePoints(clamped, 1);
+                count++;
+            }
+        }
+        return clamped;
     }
 }

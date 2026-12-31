@@ -16,12 +16,18 @@ final class WaylandNativeBridge {
     };
 
     interface PlatformListener {
-        void onGuestClipboardText(String text);
+        void onGuestClipboardContent(
+                String plain,
+                String html,
+                String uriList,
+                byte[] image,
+                String imageMime);
 
         void onTextInputState(
                 boolean enabled,
                 int contentHint,
                 int contentPurpose,
+                int availableActions,
                 String surroundingText,
                 int cursor,
                 int anchor,
@@ -29,6 +35,12 @@ final class WaylandNativeBridge {
                 int cursorY,
                 int cursorWidth,
                 int cursorHeight);
+
+        void onTextInputPanel(boolean show);
+
+        void onPointerCursorVisible(boolean visible);
+
+        void onPointerCursorShape(int shape);
     }
 
     private static volatile PlatformListener platformListener;
@@ -47,9 +59,16 @@ final class WaylandNativeBridge {
     }
 
     /** Called from the compositor thread through JNI. */
-    private static void onGuestClipboardText(String text) {
+    private static void onGuestClipboardContent(
+            String plain,
+            String html,
+            String uriList,
+            byte[] image,
+            String imageMime) {
         PlatformListener listener = platformListener;
-        if (listener != null) listener.onGuestClipboardText(text);
+        if (listener != null) {
+            listener.onGuestClipboardContent(plain, html, uriList, image, imageMime);
+        }
     }
 
     /** Called from the compositor thread through JNI. */
@@ -57,6 +76,7 @@ final class WaylandNativeBridge {
             boolean enabled,
             int contentHint,
             int contentPurpose,
+            int availableActions,
             String surroundingText,
             int cursor,
             int anchor,
@@ -70,6 +90,7 @@ final class WaylandNativeBridge {
                     enabled,
                     contentHint,
                     contentPurpose,
+                    availableActions,
                     surroundingText,
                     cursor,
                     anchor,
@@ -78,6 +99,24 @@ final class WaylandNativeBridge {
                     cursorWidth,
                     cursorHeight);
         }
+    }
+
+    /** Called from the compositor thread through JNI. */
+    private static void onTextInputPanel(boolean show) {
+        PlatformListener listener = platformListener;
+        if (listener != null) listener.onTextInputPanel(show);
+    }
+
+    /** Called from the compositor thread through JNI. */
+    private static void onPointerCursorVisible(boolean visible) {
+        PlatformListener listener = platformListener;
+        if (listener != null) listener.onPointerCursorVisible(visible);
+    }
+
+    /** Called from the compositor thread through JNI. */
+    private static void onPointerCursorShape(int shape) {
+        PlatformListener listener = platformListener;
+        if (listener != null) listener.onPointerCursorShape(shape);
     }
 
     static native boolean nativeStart(
@@ -95,17 +134,52 @@ final class WaylandNativeBridge {
 
     static native void nativePointerMotionRelative(double dx, double dy);
 
-    static native void nativePointerAxis(double horizontal, double vertical);
+    static native void nativePointerAxis(
+            double dx,
+            double dy,
+            int source,
+            boolean discreteX,
+            int stepsX,
+            boolean discreteY,
+            int stepsY);
 
     static native void nativePointerButton(int button, boolean pressed);
 
     static native void nativeKey(int keycode, boolean pressed);
 
-    static native void nativeSetClipboardText(String text);
+    static native void nativeTouchDown(double x, double y, int id);
+
+    static native void nativeTouchMotion(double x, double y, int id);
+
+    static native void nativeTouchUp(int id);
+
+    static native void nativeTouchFrame();
+
+    static native void nativeTouchCancel();
+
+    static native void nativeGestureSwipeBegin(int fingers);
+
+    static native void nativeGestureSwipeUpdate(double dx, double dy);
+
+    static native void nativeGestureSwipeEnd(boolean cancelled);
+
+    static native void nativeGesturePinchBegin(int fingers);
+
+    static native void nativeGesturePinchUpdate(
+            double dx, double dy, double scale, double rotation);
+
+    static native void nativeGesturePinchEnd(boolean cancelled);
+
+    static native void nativeGestureHoldBegin(int fingers);
+
+    static native void nativeGestureHoldEnd(boolean cancelled);
+
+    static native void nativeSetClipboardContent(
+            String plain, String html, String uriList, String imagePath, String imageMime);
 
     static native void nativeTextInputCommit(String text);
 
-    static native void nativeTextInputPreedit(String text);
+    static native void nativeTextInputPreedit(String text, int cursorBytes);
 
     static native void nativeTextInputDelete(int beforeLength, int afterLength);
 

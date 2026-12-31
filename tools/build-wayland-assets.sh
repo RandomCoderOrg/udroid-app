@@ -227,6 +227,25 @@ EOF
     "$WORK/host-prefix/bin/wayland-scanner" server-header \
         "$wp/text-input-unstable-v1.xml" \
         "$WESTON_SRC/udroid-embed/text-input-unstable-v1-server-protocol.h"
+    local wp_root="$prefix/share/wayland-protocols"
+    "$WORK/host-prefix/bin/wayland-scanner" server-header \
+        "$wp_root/unstable/pointer-gestures/pointer-gestures-unstable-v1.xml" \
+        "$WESTON_SRC/udroid-embed/pointer-gestures-unstable-v1-server-protocol.h"
+    "$WORK/host-prefix/bin/wayland-scanner" private-code \
+        "$wp_root/unstable/pointer-gestures/pointer-gestures-unstable-v1.xml" \
+        "$WESTON_SRC/udroid-embed/pointer-gestures-unstable-v1-protocol.c"
+    "$WORK/host-prefix/bin/wayland-scanner" server-header \
+        "$wp_root/staging/cursor-shape/cursor-shape-v1.xml" \
+        "$WESTON_SRC/udroid-embed/cursor-shape-v1-server-protocol.h"
+    "$WORK/host-prefix/bin/wayland-scanner" private-code \
+        "$wp_root/staging/cursor-shape/cursor-shape-v1.xml" \
+        "$WESTON_SRC/udroid-embed/cursor-shape-v1-protocol.c"
+    "$WORK/host-prefix/bin/wayland-scanner" server-header \
+        "$wp_root/unstable/primary-selection/primary-selection-unstable-v1.xml" \
+        "$WESTON_SRC/udroid-embed/primary-selection-unstable-v1-server-protocol.h"
+    "$WORK/host-prefix/bin/wayland-scanner" private-code \
+        "$wp_root/unstable/primary-selection/primary-selection-unstable-v1.xml" \
+        "$WESTON_SRC/udroid-embed/primary-selection-unstable-v1-protocol.c"
 
     local cc="$TOOLCHAIN/${compiler_triple}26-clang"
     [[ -x "$cc" ]] || { echo "NDK compiler not found: $cc" >&2; exit 2; }

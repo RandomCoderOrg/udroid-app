@@ -8,67 +8,78 @@ It is a living record: for every feature, the chosen bridge method and the
 probe evidence are recorded under
 [Implementation decisions and probes](#implementation-decisions-and-probes).
 
-The first embedded-Weston checkpoint proved surface presentation, the private
+The embedded-Weston checkpoint proved surface presentation, the private
 Wayland socket, `weston-simple-shm`, basic pointer/key injection, and clean
-compositor restart. This checkpoint adds the Android interaction bridges:
-direct touch, scroll, IME/text input, clipboard text, cursor overlay, and
-surface resize/detach/reattach without restarting the compositor.
+compositor restart. The next checkpoint added direct touch, scroll, IME/text
+input, clipboard text, cursor overlay, and surface resize. This checkpoint
+completes the input/IME/clipboard parity pass: raw multi-touch, pointer
+gestures, physical mouse, cursor-shape negotiation, rich/image clipboard,
+primary selection, IME preedit/action/panel details, and keyboard visibility
+control.
 
 ## Scope
 
 The target is a single fullscreen Android `SurfaceView` hosting the guest
 Wayland session:
 
-- tap/click where the user touches, drag, scroll, and physical keyboard input
-- Android soft keyboard/IME composing, committing, deleting, and actions
-- text copy/paste between Android `ClipboardManager` and Wayland selections
-- visible pointer/cursor and logical display resize/rotation without killing
-  the compositor
-- attach/detach/reattach of the Android `Surface` while the Wayland session
-  and guest applications continue running
+- tap/drag, trackpad mode, raw multi-touch (`wl_touch`), multi-touch scroll,
+  pinch/rotation gestures, and 3-finger swipe/hold gestures
+- physical mouse hover, wheel (source + discrete steps), and buttons
+- physical and soft-keyboard input, including raw evdev synthesis for clients
+  that do not bind text-input
+- Android soft keyboard/IME composing, preedit cursor/hints, committing,
+  codepoint-aware deletion, actions, and show/hide hints
+- rich clipboard copy/paste (plain text, HTML, URI list, images) in both
+  directions, plus primary selection
+- cursor shape requests and client cursor visibility arbitration
+- logical display resize/rotation without killing the compositor, and
+  attach/detach/reattach of the Android `Surface`
 
 Not in this checkpoint:
 
+- Wayland drag-and-drop (`wl_data_device.start_drag`) / Android `DragEvent`
 - per-Wayland-surface Android `SurfaceControl` windows or Compose semantics
 - Android accessibility/AT-SPI translation
-- Wayland drag-and-drop, image/file clipboard, or rich HTML clipboard
-- a separate guest Wayland input-method client (fcitx/ibus) or Xwayland
+- a separate guest Wayland input-method client (fcitx/ibus)
+- Xwayland, hardware acceleration, and GPU buffer import
 
 ## Protocol inventory
 
 ### Existing protocols already supplied by embedded Weston
 
-These are already present in `libudroid_wayland.so` or the Wayland client
-libraries and need an Android adapter rather than a new global.
-
 | Protocol | Interface(s) | Android/use target | Current status |
 | --- | --- | --- | --- |
 | Wayland core compositor | `wl_compositor`, `wl_surface`, `wl_subcompositor`, `wl_shm` | `SurfaceView`/`ANativeWindow` presentation | Working preview |
 | xdg shell / kiosk shell | `xdg_wm_base`, `xdg_surface`, `xdg_toplevel` | Fullscreen guest surface policy | Working |
-| Input seat | `wl_seat`, `wl_pointer`, `wl_keyboard`, `wl_touch` | `MotionEvent`, `KeyEvent`, pointer/button/axis/touch events | Pointer absolute/relative/button/axis and keyboard bridged; multi-touch touch protocol not yet bridged |
-| Text input v3 | `zwp_text_input_manager_v3`, `zwp_text_input_v3` | Android IME `InputConnection`/`EditorInfo` | Implemented in `tools/wayland-embed/text_input.c` |
+| Input seat | `wl_seat`, `wl_pointer`, `wl_keyboard`, `wl_touch` | `MotionEvent`, `KeyEvent`, pointer/button/axis/touch events | Absolute/relative pointer, buttons, axis source/discrete steps, keyboard, and raw multi-touch bridged |
+| Text input v3 | `zwp_text_input_manager_v3` (v2), `zwp_text_input_v3` | Android IME `InputConnection`/`EditorInfo` | Implemented in `tools/wayland-embed/text_input.c` |
 | Text input v1 | `zwp_text_input_manager_v1`, `zwp_text_input_v1` | Legacy client IME fallback | Implemented in `tools/wayland-embed/text_input.c` |
 | Input method v1 | `zwp_input_method_manager_v1`, `zwp_input_method_v1` | Only needed if a guest Wayland IME client is used | Not exposed; host is the IME endpoint |
-| Data device | `wl_data_device_manager` v3, `wl_data_device`, `wl_data_source`, `wl_data_offer` | `ClipboardManager` text copy/paste | Text selection bridged; DnD/rich MIME not yet |
+| Data device | `wl_data_device_manager` v3, `wl_data_device`, `wl_data_source`, `wl_data_offer` | `ClipboardManager` rich copy/paste | Plain/HTML/URI/image selection bridged; DnD not implemented |
 | Output | `wl_output` | Display size, scale, transform, refresh | Dynamic resize bridged; scale/fractional scale not yet |
 | Viewporter | `wp_viewporter` | Fractional/scaled guest output later | Available; not bridged |
 | Presentation | `wp_presentation` | Frame feedback and pacing | Available; not used by Android backend |
 | DMA-BUF | `zwp_linux_dmabuf_v1` | Zero-copy GPU buffers | Enabled by build; Pixman backend/Android presenter remain SHM-only |
 | Pointer constraints / relative pointer | `zwp_pointer_constraints_v1`, `zwp_relative_pointer_v1` | Games, pointer lock | Available; not wired |
-| Cursor shape | `wp_cursor_shape_v1` | Android cursor icon hint | Present in wayland-protocols; cursor surface rendering relies on Weston; Android overlay is fallback |
 
 ### Protocols/features added or bridged in this checkpoint
 
 | Feature | Protocol(s) | Android API / direction | Status |
 | --- | --- | --- | --- |
-| Absolute tap/drag | `wl_pointer` absolute motion/button | `MotionEvent` XY -> absolute motion + button press/release | Implemented; direct-touch default |
-| Scroll | `wl_pointer.axis` (`axis_source` finger) | Two-finger centroid delta -> pointer axis | Implemented; multi-touch adb probe pending |
+| Direct tap/drag | `wl_pointer` absolute motion/button | `MotionEvent` XY -> absolute motion + button press/release | Implemented; default `Touch` mode |
+| Trackpad mode | `wl_pointer` relative motion | Relative touch deltas -> pointer motion + host overlay | Implemented; header toggle |
+| Raw multi-touch | `wl_touch` | Android touchscreen events (IDs/x/y/frame/cancel) | Implemented; header `Screen` mode |
+| Touchpad/pointer gestures | `wl_pointer.axis`, `zwp_pointer_gestures_v1` (v3) | 2-finger scroll axis (finger source), pinch/rotate, 3-finger swipe, 3-finger hold | Implemented in `tools/wayland-embed/input_gestures.c` |
+| Physical mouse | `wl_pointer` hover/motion/axis/button | `MotionEvent` mouse source, wheel source + discrete steps, buttons 272/273/274/277/278 | Implemented |
 | Physical keyboard | `wl_keyboard` keymap/modifiers/key/repeat_info | `KeyEvent` scanCode/keyCode/meta -> evdev key | Implemented; expanded key map |
-| Cursor overlay | pointer position + fallback drawing; Weston `wl_pointer.set_cursor` | Android overlay ring/view in trackpad mode | Implemented fallback; client cursor surfaces render through Weston |
-| Text input / IME | `zwp_text_input_v3` (manager v2 + v1 fallback) | `InputConnection`, `EditorInfo`, `InputMethodManager` -> enter/leave, preedit, commit, delete, action | Implemented |
-| Clipboard text | `wl_data_device` selection | `ClipboardManager`/`ClipData`; async pipe transfer; text/plain;charset=utf-8 | Implemented both directions, text only |
+| Soft keyboard raw mode | `wl_keyboard` synthetic keys | Android `InputConnection` ASCII -> evdev press/release | Implemented for clients without text-input |
+| Cursor shape | `wp_cursor_shape_manager_v1` (v2) | `wp_cursor_shape_device_v1.set_shape` -> host overlay shape | Implemented in `tools/wayland-embed/cursor_shape.c` |
+| Cursor visibility | Weston pointer cursor hook | `wl_pointer.set_cursor` client sprite visibility -> hide host overlay | Implemented via minimal Weston patch hook |
+| Text input / IME | `zwp_text_input_v3` (manager v2) + v1 | Android `InputConnection`, `EditorInfo`, `InputMethodManager` | Implemented; preedit hints/cursor, UTF-8 delete, actions, panel hints |
+| Rich clipboard | `wl_data_device` selection | `ClipboardManager`/`ClipData`; plain, HTML, URI list, image | Implemented both directions; async pipe capture; image via app-cache path |
+| Primary selection | `zwp_primary_selection_unstable_v1` | Keyboard-focus offer delivery; mirrors Android clipboard | Implemented in `tools/wayland-embed/primary_selection.c` |
 | Dynamic resize/rotation | `wl_output` mode + `weston_output_mode_set_native` | `Surface` size change -> output mode switch, Pixman renderbuffer recreate | Implemented; compositor PID survives rotation |
-| Surface detach/reattach | Android `Surface` lifecycle | `surfaceDestroyed` detaches `ANativeWindow`; `surfaceCreated/Changed` reattaches and resizes | Implemented; session socket remains alive |
+| Surface detach/reattach | Android `Surface` lifecycle | `surfaceDestroyed` detaches `ANativeWindow`; `surfaceCreated/Changed` reattaches and resizes | Implemented in earlier checkpoint |
 
 ### Notes on the text-input protocol direction
 
@@ -77,13 +88,17 @@ for Android:
 
 1. The guest client binds `zwp_text_input_manager_v3`, gets a
    `zwp_text_input_v3`, calls `enable`, commits content type/surrounding text/
-   cursor rectangle, and later receives `enter`, `preedit_string`,
-   `commit_string`, `delete_surrounding_text`, `action`, and `done` events.
-   Legacy clients use `zwp_text_input_manager_v1`/`zwp_text_input_v1`.
+   cursor rectangle/available actions, and later receives `enter`, `leave`,
+   `preedit_hint`, `preedit_string`, `commit_string`,
+   `delete_surrounding_text`, `action`, and `done` events. Legacy clients use
+   `zwp_text_input_manager_v1`/`zwp_text_input_v1`.
 2. The Android `WaylandDisplayView` exposes a `WaylandInputConnection` backed
    by `InputMethodManager`. Android IME text is queued to the compositor thread
    and translated into text-input events for the focused text input.
-3. `zwp_input_method_v1`/v2 is not required for this path because the host
+3. `available_actions` is tracked as a bitmask (`1 << action`) and mapped to
+   `EditorInfo.imeOptions` (`SUBMIT` -> `IME_ACTION_DONE`). The `action` event
+   is sent with the client commit serial when the client advertised it.
+4. `zwp_input_method_v1`/v2 is not required for this path because the host
    itself implements the IME endpoint. A guest IME client (fcitx/ibus) remains
    a separate future mode.
 
@@ -92,13 +107,24 @@ Weston 14's built-in `frontend/text-backend.c` implements the legacy
 It is excluded from the Android build (`frontend/` is skipped). We implemented
 our own focused v1/v3 bridges in `tools/wayland-embed/text_input.c` instead.
 
+### Notes on the Weston patch
+
+`patches/weston/0001-android-embed.patch` keeps the Android build guards and
+adds one minimal observability hook:
+`udroid_pointer_cursor_changed(pointer, visible)` is called when Weston
+creates a pointer client sprite (`pointer_set_cursor`) and when that sprite is
+destroyed or replaced. The Android backend forwards visibility through JNI to
+`WaylandCursorOverlayView`, so the host overlay is shown only when no client
+cursor surface is active. The hook is compiled only under `__ANDROID__`; the
+rest of the patch is the upstream-build Android guard set.
+
 ## Bridge architecture
 
 The Android UI and the compositor run in different processes:
 
 ```text
-Android UI / Compose Activity (main process)
-  |  Binder (WaylandServerProtocol v2 Messages)
+Android UI / WaylandSessionActivity (main process)
+  |  Binder (WaylandServerProtocol v3 Messages)
   v
 :wayland service (app-private process)
   |  JNI + thread-safe wakeup pipe queue
@@ -112,13 +138,16 @@ guest Wayland clients
 All Wayland object calls run on the compositor thread. Binder callbacks from
 Android enqueue typed events to a lock-protected queue and wake the event loop
 with a pipe (`input_pipe`), so input, IME, clipboard, and resize operations do
-not race with libweston. Compositor-originated changes (cursor, selection text,
-text-input focus/state) are delivered back to Java through JNI callbacks and
-`MESSAGE_EVENT` Binder events.
+not race with libweston. Compositor-originated changes (selection content,
+text-input state/panel, cursor visibility/shape) are delivered back to Java
+through JNI callbacks and `MESSAGE_EVENT` Binder events.
 
 Java strings are converted between UTF-16 and standard UTF-8 at the JNI
 boundary (`jstring_to_utf8`/`utf8_to_jstring`), avoiding modified-UTF-8 limits
-for emoji/non-BMP text.
+for emoji/non-BMP text. Clipboard image bytes are not passed through Binder:
+the service/activity exchange a path in the app cache
+(`cacheDir/wayland-clipboard/`) and native code reads or writes the image file
+directly (8 MiB cap per clipboard transfer).
 
 ## Probing and implementation record
 
@@ -126,13 +155,20 @@ for emoji/non-BMP text.
 
 - `weston-simple-shm` — SHM rendering and surface-resize baseline
 - `weston-eventdemo` — pointer motion, button, key, focus and click-position probe
-- `weston-editor` — legacy `zwp_text_input_v1` IME + text editing probe
-- `gtk3-demo --run=search_entry` (Alpine `gtk+3.0-demo`) — real GTK3
-  `zwp_text_input_v3` client probe. Rootfs needed `font-dejavu` installed;
-  without fonts GTK3 computes unusable font metrics and crashes.
-- `wl-copy` / `wl-paste` (Alpine `wl-clipboard`) — `wl_data_device` selection
-  copy/paste probes
-- Device: Samsung SM-M326B, Android 13, arm64
+- `weston-editor` — legacy `zwp_text_input_v1` IME + text editing + client cursor probe
+- `wl-copy` / `wl-paste` (Alpine `wl-clipboard`) — `wl_data_device` selection probes
+- A temporary guest-side Python/C-independent probe (`/root/wprobe/wprobe`),
+  built inside Alpine with `gcc`, `wayland-dev`, and `wayland-protocols`. It
+  creates an xdg-toplevel, binds pointer/keyboard/touch, pointer gestures,
+  cursor shape, text-input-v3, primary selection, and data device, and logs
+  all incoming events. It can also publish rich clipboard/primary sources or
+  read offered formats into its log.
+- A temporary dev-build-only broadcast receiver (not committed) injected
+  synthetic multi-pointer `MotionEvent`s, mouse `MotionEvent`s, IME
+  `InputConnection` calls, and clipboard contents to drive branches that
+  `adb shell input` cannot generate (multi-touch, wheel, rich clipboard).
+  All temporary probe code was removed before the final commit.
+- Device: Samsung SM-M326B, Android 13, arm64.
 
 ## Implementation decisions and probes
 
@@ -148,189 +184,301 @@ for emoji/non-BMP text.
   Pixman rendering into `ANativeWindow`, plus Binder -> lock-protected input
   queue -> compositor event loop.
 
-### Absolute touch, cursor, scroll, keyboard — implemented
+### Input modes, touch, gestures, mouse, and cursor — implemented
 
 **Chosen method**
 
-- `WaylandDisplayView` defaults to **direct touch**: `ACTION_DOWN` sends
-  absolute pointer motion at the touch point (surface-local coordinates); a
-  tap sends button `272` press/release at that point; moving past touch slop
-  sends absolute motion with a held button; `ACTION_UP` releases it.
-  A header toggle switches to **Trackpad** mode (relative deltas with
-  `TRACKPAD_SPEED = 1.25`).
-- Two-finger centroid movement sends `wl_pointer.axis` through
-  `udroid_wayland_pointer_axis`: `notify_axis_source(..., FINGER)` and
-  horizontal/vertical `weston_pointer_axis_event` values, followed by
-  `notify_pointer_frame`.
-- Physical key events map Android `KeyEvent` scanCode/keyCode to evdev codes;
-  the mapping was expanded with function keys, navigation/page keys, modifiers,
-  and editing keys. Weston advertises key repeat info (`25`/`600`).
-- A host `cursorView` overlay (white ring/dot with shadow) follows the pointer
-  in Trackpad mode via `onWaylandPointerPosition`. Client `wl_pointer.set_cursor`
-  surfaces are still rendered by Weston; the overlay is the always-visible
-  fallback for clients that do not set a cursor.
+- `WaylandDisplayView` has three touch modes cycled by the header button:
+  - **Touch** (default): direct pointer emulation. `ACTION_DOWN` sends
+    absolute pointer motion at the touch point; moving past touch slop holds
+    button `272`; `ACTION_UP` releases or taps.
+  - **Trackpad**: single-finger movement sends relative pointer deltas scaled
+    by `TRACKPAD_SPEED = 1.25`, with a host cursor overlay at the virtual
+    pointer position.
+  - **Screen**: raw `wl_touch` forwarding. Every active pointer ID is sent as
+    `UDROID_INPUT_TOUCH_DOWN/MOTION/UP` followed by a single
+    `UDROID_INPUT_TOUCH_FRAME`; `ACTION_CANCEL` sends `TOUCH_CANCEL`. The
+    native backend uses Weston's `weston_touch_device` (`notify_touch`,
+    `notify_touch_frame`, `notify_touch_cancel`).
+- In Touch/Trackpad modes, two- and three-finger gestures are recognized in
+  Java and sent as dedicated input events:
+  - two-finger centroid delta -> `wl_pointer.axis` with `AXIS_SOURCE_FINGER`
+  - span/angle change -> `zwp_pointer_gesture_pinch_v1.begin/update/end`
+    (scale + rotation)
+  - three-finger horizontal/vertical movement -> `zwp_pointer_gesture_swipe_v1`
+  - three fingers held for 600 ms without moving ->
+    `zwp_pointer_gesture_hold_v1`
+  `tools/wayland-embed/input_gestures.c` implements
+  `zwp_pointer_gestures_v1` v3 with `get_swipe_gesture`,
+  `get_pinch_gesture`, and `get_hold_gesture`; gestures are delivered to the
+  client owning the current pointer focus surface.
+- Physical mouse input (`SOURCE_MOUSE`, `SOURCE_TOUCHPAD`,
+  `SOURCE_TRACKBALL`):
+  - hover/relative motion -> absolute pointer motion and overlay position
+  - `ACTION_SCROLL` -> `wl_pointer.axis` with `AXIS_SOURCE_WHEEL`, horizontal/
+    vertical values, and discrete steps (`axis_discrete`)
+  - buttons map Android `BUTTON_PRIMARY/SECONDARY/TERTIARY/BACK/FORWARD` to
+    evdev buttons `272/273/274/278/277`.
+- `tools/wayland-embed/cursor_shape.c` implements
+  `wp_cursor_shape_manager_v1` v2 and forwards `set_shape` to Android.
+  `WaylandCursorOverlayView` draws fallback shapes (arrow, copy, crosshair,
+  text, move, hand, resize, zoom, scroll, etc.) for the host overlay.
+- `android.c` implements `udroid_pointer_cursor_changed`; the Weston patch
+  calls it when a client cursor sprite appears/disappears. The activity hides
+  the host overlay while a client cursor sprite is visible.
 
 **Probe evidence**
 
-- `weston-eventdemo`: direct tap at screen `(200,300)` reported
-  `motion x=200,y=247` then `button 272 pressed/released` at `(200,247)`.
-  Surface-local `y=247` reflects the 53 px status-bar offset.
-- Direct swipe `(250,400)->(450,700)` produced absolute motion events and
-  `button 272 pressed` after crossing touch slop, then `released` at the final
-  position.
-- Trackpad toggle showed the pointer overlay and produced relative motion.
-- Key `A` reported `key key: 30, unicode: 97, pressed/released`.
-
-**Known limitations**
-
-- Multi-touch scroll was implemented but not yet exercised with a hardware
-  two-pointer injection; `adb shell input` only emits one pointer.
-- Cursor overlay can coexist with a client-provided Weston cursor; hiding the
-  fallback when a client cursor exists is a follow-up.
+- Raw touch (`Screen` mode): tapping screen `(360,700)` on a 720×1519 view
+  delivered `touch_down id=0 x=250.00 y=63.00` then `touch_up` to the probe
+  window (window offset `110,584.5`); swiping `(300,800)->(450,900)` delivered
+  a continuous `touch_motion` sequence and `touch_up`, with `touch_frame`
+  after each batch.
+- Two-finger scroll: injected centroid movement produced `pointer_axis_source
+  source=1` (finger) and vertical `pointer_axis` values `3.0` then `1.5` per
+  frame.
+- Pinch: probes logged `pinch_begin fingers=2`, `pinch_update` scale
+  `1.199 -> 3.398`, and `pinch_end cancelled=0`.
+- Three-finger swipe: `swipe_begin fingers=3`, `swipe_update dx=24/12`,
+  `swipe_end cancelled=0`.
+- Three-finger hold: `hold_begin fingers=3` after the 600 ms threshold and
+  `hold_end cancelled=0` on release.
+- Physical mouse injection produced absolute hover motion, wheel
+  `pointer_axis_source source=0`, `pointer_axis_discrete axis=0 discrete=±1`,
+  `pointer_axis value=±1`, and button `272` press/release.
+- Cursor-shape probe set shape `9`; screenshot in Trackpad mode showed the
+  host-drawn text I-beam at the pointer position. With `weston-editor`
+  (client cursor sprite) only the small client arrow was visible; the host
+  overlay was hidden by the visibility hook.
+- Raw keyboard: with a probe client that did not bind text-input, tapping
+  Gboard `g` produced `keyboard_key key=34` (evdev G press/release). Hardware
+  `adb shell input keyevent KEYCODE_A` produced evdev `key=30`.
+- `weston-editor` pointer click, drag, and mouse wheel behavior remained
+  functional after the additions.
 
 ### Text input / Android IME — implemented
 
 **Chosen method**
 
-- Implemented host-side `zwp_text_input_manager_v3` (advertises v2) and
+- Host-side `zwp_text_input_manager_v3` (advertises v2) and
   `zwp_text_input_manager_v1` in `tools/wayland-embed/text_input.c`.
-- Rejected using Weston `frontend/text-backend.c` as-is: it spawns an external
-  input-method client and assumes Weston frontend config, while Android's
-  `InputMethodManager` must be the IME endpoint inside the app process.
-- Text-input state (`enable`/`disable`, hint, purpose, surrounding text,
-  cursor/anchor, cursor rectangle) is tracked on the compositor thread and
-  forwarded to Android through the JNI callback
+- Text-input state (`enable`/`disable`, hint, purpose, available actions,
+  surrounding text, cursor/anchor, cursor rectangle) is tracked on the
+  compositor thread and forwarded to Android through
   `WaylandNativeBridge.onTextInputState` -> `MESSAGE_EVENT` ->
   `WaylandEventListener.onTextInputState` -> `WaylandDisplayView`.
 - `WaylandDisplayView` implements `onCreateInputConnection` with a
-  `BaseInputConnection` (`WaylandInputConnection`) that maps:
-  - `commitText`/`finishComposingText` -> `nativeTextInputCommit`
-  - `setComposingText` -> `nativeTextInputPreedit`
-  - `deleteSurroundingText*` -> `nativeTextInputDelete`
+  `BaseInputConnection` (`WaylandInputConnection`) mapping:
+  - `commitText` -> `nativeTextInputCommit` (replaces selection, applies
+    `newCursorPosition`)
+  - `setComposingText` -> `nativeTextInputPreedit` with UTF-8 byte cursor
+  - `finishComposingText` -> commit the cached composition or clear preedit
+  - `deleteSurroundingText` / `deleteSurroundingTextInCodePoints` ->
+    `nativeTextInputDelete` with exact UTF-8 byte counts
   - `performEditorAction` -> `nativeTextInputAction`
   - `sendKeyEvent` -> raw evdev key injection
-  - `getTextBeforeCursor`/`getTextAfterCursor`/`getSelectedText`/
-    `getExtractedText` -> cached surrounding text and selection model
-- Native events are converted to `preedit_string`, `commit_string`,
-  `delete_surrounding_text`, `action`, and `done` (v3) or the equivalent v1
-  `serial`-tagged events. `showInputPanel`/`hideInputPanel` request the Android
-  keyboard via `InputMethodManager.showSoftInput`/`hideSoftInputFromWindow`.
-- Focused clients are entered/left through the Weston keyboard focus signal;
-  v3 state is double-buffered and `done` carries the client commit serial.
+  - text before/after cursor, selected text, selection, extracted text use a
+    local UTF-16 model initialized from surrounding text.
+- Native v3 events:
+  - `preedit_hint` (WHOLE over the preedit bytes) + `preedit_string(text,
+    cursor_bytes, cursor_bytes)` for composing text
+  - `commit_string` after clearing preedit
+  - `delete_surrounding_text(before_bytes, after_bytes)`
+  - `action(action, commit_count)` only when the client advertised that action
+    in `available_actions`; otherwise `SUBMIT` falls back to evdev Return
+  - `done(commit_count)` after each IME-originated batch; client state requests
+    are double-buffered and committed on `done`
+  - `show_input_panel`/`hide_input_panel` request Android keyboard show/hide.
+- v1 support: `preedit_styling`, `preedit_cursor` (byte index),
+  `preedit_string`, `commit_string`, `delete_surrounding_text`, `keysym`
+  (Return for action). `weston-editor` validates the v1 path.
+- `EditorInfo.imeOptions` maps v3 available `SUBMIT` to
+  `IME_ACTION_DONE` and otherwise `IME_ACTION_NONE`; `EditorInfo.inputType`
+  maps hints/purposes (password, email, URI, visible password, multiline,
+  numeric, phone, PIN). `WaylandDisplayView` restarts input only when enabled
+  or type/options actually change, and tracks IME visibility via
+  `WindowInsets` (API 30+) for the header `Keys` toggle.
+- Clients that never bind text-input get a plain Android text input
+  connection; committed characters are synthesized into evdev key
+  press/release events (`WaylandDisplayView.sendRawCharacter`).
 
 **Probe evidence**
 
-- `weston-editor` (v1): tapping the entry produced
-  `onTextInputState enabled=true ... text=Entry cursor=5 anchor=5`; tapping
-  Gboard keys produced `commitText: h/e/l/l/o` and the client sent back
-  `text=Entry`, `Entryh`, ... `Entryhello`; backspace updated `cursor` and
-  `text` correctly.
-- `gtk3-demo --run=search_entry` (v3): GTK3 bound
-  `zwp_text_input_manager_v3` version 1, opened the Android keyboard, and
-  reported `text=` -> `text=hello ` as Gboard commits arrived. This validates
-  the `commit_string`/`done` direction and `set_surrounding_text` feedback.
-- Missing fonts in a minimal Alpine rootfs break GTK3 font metrics (huge
-  min-window sizes); `apk add font-dejavu` fixes the probe environment.
+- `weston-editor` (v1): tapping the entry opened Gboard
+  (`onTextInputState enabled=true`); tapping Gboard `h` changed the editor
+  text from `Entry` to `Entryh`, proving v1 commit delivery.
+- Custom v3 probe (binds manager v3 v2, sets `MULTILINE|AUTO_CAPITALIZATION`,
+  surrounding text, cursor rectangle, available actions `[SUBMIT]`):
+  - Gboard opened with a Done/checkmark key (mapping `available_actions` ->
+    `IME_ACTION_DONE`).
+  - Tapping `g`/`j` produced `text_commit text="g"` / `"j"` and `text_done`.
+  - Tapping Done produced `text_action action=1 serial=1` + `text_done`.
+  - Gboard backspace produced evdev key `14` (Backspace) press/release.
+  - With `--hide-panel` the keyboard stayed hidden; tapping header `Keys`
+    showed it, and tapping `Keys` again hid it.
+  - UTF-8/composition probe through `InputConnection`:
+    `compose("hé😀")` -> `text_preedit_hint start=0 end=7 hint=1`,
+    `text_preedit text="hé😀" cursor_begin=7 cursor_end=7`;
+    `finishComposingText` -> `text_commit text="hé😀"`;
+    `commit("😀")` -> `text_commit text="😀"`;
+    `deleteSurroundingTextInCodePoints(1,0)` -> `text_delete before=4 after=0`;
+    `performEditorAction` -> `text_action action=1`.
 
 **Known limitations**
 
-- `deleteSurroundingTextInCodePoints` is treated as UTF-16 length input in the
-  view model; exact codepoint accounting for astral characters is approximate.
-- v3 `action` is only sent for clients binding v3 version >= 2; v1 clients get
-  the regular IME Enter/commit path.
-- Raw-only clients that never bind text-input (e.g. `weston-terminal`) do not
-  trigger the soft keyboard automatically; a host keyboard toggle is a future
-  addition.
-- IME language/preedit hints and extracted-text cursor synchronization remain
-  minimal.
+- Only `SUBMIT` is currently mapped to an Android IME action; the protocol's
+  future actions are gated the same way.
+- A client's `hide_input_panel` hint is honored, but the user can still
+  reopen the keyboard with the header `Keys` button (intentional escape hatch).
+- IME language notifications and client-provided preedit style variants other
+  than the default WHOLE underline are not surfaced to Android.
 
-### Clipboard text bridge — implemented
+### Rich clipboard, images, and primary selection — implemented
 
 **Chosen method**
 
-- Hooked Weston's `weston_seat.selection_signal` in
-  `tools/wayland-embed/clipboard.c`.
-- **Guest -> Android:** on a client selection, choose the best text MIME
-  (`text/plain;charset=utf-8`, `text/plain;charset=UTF-8`, `text/plain`,
-  `UTF8_STRING`), call `weston_data_source.send` with a pipe write end, read
-  the pipe asynchronously on the compositor event loop (1 MiB cap, 3 s
-  timeout), then emit `onGuestClipboardText` -> Binder event ->
-  `ClipboardManager.setPrimaryClip`.
-- **Android -> guest:** `ClipboardManager.OnPrimaryClipChangedListener`
-  forwards changed text via `nativeSetClipboardText`; native creates a
-  synthetic `weston_data_source` owning a copy of the UTF-8 text with all
-  text MIMEs and installs it with `weston_seat_set_selection`. Receiving
-  clients call `send`, which writes the stored text into their fd.
-  A `lastClipboardText` comparison suppresses guest-copy echo loops.
-- On session ready the activity also pushes the current Android clipboard
-  into the guest selection so existing clipboard text is immediately
-  pasteable.
+- **Guest -> Android** (`tools/wayland-embed/clipboard.c`):
+  - On `weston_seat.selection_signal`, choose the best MIME per class:
+    plain text (`text/plain;charset=utf-8`, `text/plain;charset=UTF-8`,
+    `text/plain`, `UTF8_STRING`), `text/html`, `text/uri-list`, and
+    `image/png|jpeg|webp|gif`.
+  - Open one pipe per selected class, call the client source's `send` for
+    each, and read asynchronously on the compositor event loop (nonblocking,
+    4 KiB chunks, 8 MiB cap each, 3 s capture timer). Finished captures are
+    sent through JNI as plain/html/URI-list strings plus image bytes.
+  - `WaylandServerService` writes image bytes to
+    `cacheDir/wayland-clipboard/incoming.<ext>` on its I/O executor and sends
+    the file path (not the bytes) over Binder to the activity.
+  - `WaylandSessionActivity` builds a `ClipData` containing plain text + HTML
+    in the first item, content-scheme URIs as URI items, and the image as a
+    `content://<app>.waylandclipboard/incoming.<ext>` item.
+  - `WaylandClipboardProvider` is read-only, non-exported, and
+    `grantUriPermissions="true"`. The Android `ClipboardService` grants
+    temporary read permission to the pasting app when it calls
+    `getPrimaryClip`, matching the standard `FileProvider` clipboard pattern.
+    Non-`content://` guest URI-list entries (e.g. `file:///tmp/...`) are not
+    placed in `ClipData` because Android rejects `file://` exposure; the text
+    formats are still delivered.
+- **Android -> guest**:
+  - `WaylandSessionActivity` listens to `ClipboardManager` changes, reads all
+    items (plain, HTML, URIs, and an `image/*` content URI), resolves image
+    bytes into `cacheDir/wayland-clipboard/outgoing.<ext>` (8 MiB cap), and
+    sends strings + path via Binder to the service.
+  - `nativeSetClipboardContent` reads the image path directly (8 MiB cap) and
+    enqueues a clipboard event. Native creates an immutable
+    `udroid_clipboard_data` with all offered formats and a synthetic
+    `host_clipboard_source` (accept/send/cancel callbacks, destroy signal,
+    MIME array) installed with `weston_seat_set_selection` using the next
+    display serial. A receiving client's `send` writes the stored bytes into
+    the passed fd.
+  - Echo suppression uses a content signature (text/HTML/URI/image MIME and
+    content hash) in the activity plus a short suppression window after
+    applying guest-originated changes.
+  - Host source lifetime: `cancel` does not free during
+    `weston_seat_set_selection`; the old source is detached, its destroy
+    signal emitted, and freed after the call returns. Clearing Android's
+    clipboard installs an empty compositor-owned source (no MIME types)
+    instead of a NULL selection so Weston's clipboard cache does not restore
+    the previous content.
+- **Primary selection** (`tools/wayland-embed/primary_selection.c`):
+  - Implements `zwp_primary_selection_device_manager_v1` (v1):
+    source/offer/device resources, `set_selection`, `send`, `cancelled`,
+    `data_offer`/`selection`, and `receive`.
+  - Android clipboard content is mirrored into the primary selection as a
+    host data source; offers are sent only to the client with keyboard focus
+    as required by the protocol, and refreshed on keyboard focus changes.
+  - Guest primary selections are captured through the same clipboard capture
+    path and pushed to Android's clipboard (primary selection is mirrored as
+    a clipboard update, not a separate Android channel).
 
 **Probe evidence**
 
-- Guest `wl-copy guestclip` produced a Samsung clipboard log
-  `a success to copy to clipboard` and Gboard clipboard suggestion
-  `guestclip`, proving guest -> Android delivery.
-- After restarting the preview, `wl-paste --no-newline` inside the guest
-  printed `guestclip`, proving Android clipboard -> synthetic Wayland
-  selection transfer through the new session's startup push.
-- `wl-paste` returned text without blocking or crashing the compositor.
+- Android -> guest plain text: after pushing `guestclip3`, the probe read
+  `text/plain;charset=utf-8`, `text/plain;charset=UTF-8`, `text/plain`, and
+  `UTF8_STRING` from the regular selection and from primary selection, all
+  returning `guestclip3`.
+- Guest -> Android rich text/image: the probe set a selection with
+  `plain-text-value`, `<b>hello-html</b>`, a URI list, and a 68-byte
+  `image/png`. The activity received all four formats, wrote
+  `cache/wayland-clipboard/incoming.png` (68 bytes), and `ClipboardManager`
+  reported MIME types `text/plain,text/html,text/uri-list,image/png` with two
+  items; the image item opened as `content://.../incoming.png` and read 68
+  bytes.
+- Android -> guest rich text/image: the temporary probe receiver set a
+  `ClipData` with `android-rich-plain`, `<i>android-html</i>`, a
+  `content://.../probe.txt` URI, and a `content://.../probe.png` image. The
+  guest probe received all plain variants, both HTML MIME variants, a
+  `text/uri-list` containing both URIs, and `image/png` with 68 bytes.
+- Primary selection Android -> guest: the probe received a primary offer with
+  text MIME types and read the Android clipboard text.
+- Primary selection guest -> Android: a guest primary source publishing
+  `guest-primary-text` caused the Android clipboard to contain that 18-byte
+  text.
+- Clearing: `ClipboardManager.clearPrimaryClip()` produced an empty offer (no
+  MIME types) to the guest, the probe did not re-read the old content, Android
+  `dumpsys`-style dump showed `clipboard=null`, and guest `wl-paste` printed
+  `Nothing is copied`.
 
 **Known limitations**
 
-- Only plain text MIME is bridged; images, HTML, URI lists, file copies, and
-  drag-and-drop (`start_drag`) are not implemented.
-- Primary selection (`wp_primary_selection_unstable_v1`) is not bridged.
-- Android 10+ background clipboard restrictions are avoided because the
-  activity is in the foreground while the session is active.
+- Drag-and-drop is not implemented (`start_drag` / Android `DragEvent`).
+- File paths from guest URI lists are not translated into Android storage
+  URIs; only `content://` URIs are kept as URI items. Plain/HTML clipboard
+  content remains available.
+- Clipboard images are limited to 8 MiB and to formats Android can resolve via
+  `ContentResolver`; clipboard cache files are overwritten per direction and
+  not garbage-collected beyond app cache cleanup.
+- Primary selection is only offered to the keyboard-focused client, per
+  protocol; unfocused CLI tools such as `wl-paste --primary` correctly report
+  no selection.
 
 ### Surface resize/rotation and detach/reattach — implemented
 
 **Chosen method**
 
-- `MESSAGE_SURFACE`/`MESSAGE_GEOMETRY` now call
+- `MESSAGE_SURFACE`/`MESSAGE_GEOMETRY` call
   `WaylandNativeBridge.nativeUpdateSurface(Surface, width, height)` instead of
-  tearing down native compositing. The surface swap/resize is queued to the
+  tearing down native compositing. Surface swap/resize is queued to the
   compositor thread.
 - `udroid_android_backend_update_surface` swaps `ANativeWindow`, updates
   buffer geometry, and calls `weston_output_mode_set_native` with a new mode.
   `android_output_switch_mode` updates the embedded mode, recreates the
   Pixman renderbuffer/shadow at the new size, and schedules a repaint. The
   compositor, socket, and guest clients keep running.
-- `surfaceDestroyed`/null surface detaches the `ANativeWindow` (repaints skip
-  presentation) without stopping the compositor; a later valid surface
-  reattaches and resizes.
-- The virtual output head reports physical size `0,0` (unknown) rather than
-  treating pixels as millimeters, so clients use their standard DPI fallback.
-- Status header dimensions update with the current viewport size.
+- `surfaceDestroyed`/null surface detaches the `ANativeWindow` while keeping
+  the compositor; a later valid surface reattaches and resizes.
+- The virtual output head reports physical size `0,0` (unknown) so clients use
+  their standard DPI fallback rather than treating pixels as millimeters.
 
 **Probe evidence**
 
-- With `weston-simple-shm`, forced Android rotation
-  `accelerometer_rotation=0; user_rotation=1/0` resized the output to
-  `1547x647` and back to `720x1519`; the `:wayland` process PID remained the
-  same, `wayland-0` remained present, and the pattern re-rendered in both
-  orientations.
-- One transient `ANativeWindow_lock failed: -22` was logged during a rotation
-  transition and recovered; the failure warning is now logged once per failure
-  episode instead of every frame.
-- Opening the soft keyboard resized the guest output and GTK3 reflowed without
-  restarting the compositor.
+- Forced Android rotation with `accelerometer_rotation=0; user_rotation=1/0`
+  produced `update_surface ... size=1547x647`, then back to
+  `size=720x1519`; the `:wayland` process PID (`14673`) stayed unchanged and
+  `wayland-0` remained present. One transient `ANativeWindow_lock failed: -22`
+  was logged during the transition and recovered; the warning is emitted once
+  per failure episode.
+- Pressing Back twice (hide IME, then finish activity) logged
+  `compositor thread stopped`, removed `wayland-0`, and a fresh launch started
+  a new compositor (`PID 15222`) with the same output size.
+- Opening the soft keyboard in the probe session produced the IME window and
+  the guest client continued rendering without compositor restart.
 
 **Known limitations**
 
-- Dynamic resize only changes mode; DPI/scale/fractional-scale negotiation and
-  orientation transform metadata are not yet sent to `wl_output` beyond the
-  mode change.
-- Guests may still use old buffer dimensions briefly during rotation; buffers
-  queued before configure are discarded by their clients.
+- Dynamic resize changes mode only; `wl_output` scale/transform metadata and
+  fractional scaling/density mapping are not yet sent.
+- Guests may briefly queue old-size buffers during rotation; kiosk shell
+  reconfigures them when the new size arrives.
 
 ## Remaining work
 
-- Add real two-finger touch/scroll probe and `wl_touch`/gesture parity.
-- Bridge `wp_primary_selection_unstable_v1`, rich clipboard MIME/DnD, and
-  clipboard images/files.
-- Add cursor-surface/hotspot visibility arbitration with Android overlay.
+- Implement Wayland drag-and-drop (`wl_data_device.start_drag` <-> Android
+  `DragEvent`) including drag icon surfaces and MIME negotiation.
 - Remove the forced 16 ms repaint tick and move to damage/frame scheduling.
 - Add `wp_fractional_scale_v1`/output transform and Android density mapping.
-- Add automated protocol probes and CI/device tests for all bridges.
+- Add committed automated protocol probes/instrumentation for multi-touch,
+  gestures, IME, rich clipboard, and cursor visibility in CI. The probes used
+  for this checkpoint were temporary and removed from the source tree.
+- Continue the deferred hardware-acceleration and GPU buffer import work
+  separately after this input/IME/clipboard parity milestone.

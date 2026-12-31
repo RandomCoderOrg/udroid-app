@@ -24,3 +24,5 @@
 # libudroid_wayland resolves the embedded Weston JNI bridge and its
 # compositor-thread callbacks by exact names.
 -keep class org.randomcoder.udroid.wayland.WaylandNativeBridge { *; }
+-keep class org.randomcoder.udroid.wayland.WaylandNativeBridge$* { *; }
+-keep class org.randomcoder.udroid.ui.WaylandClipboardProvider { *; }

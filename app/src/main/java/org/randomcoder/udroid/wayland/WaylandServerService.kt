@@ -12,10 +12,12 @@ import android.system.Os
 import android.util.Log
 import android.view.Surface
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class WaylandServerService : Service() {
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val ioExecutor = Executors.newSingleThreadExecutor()
     private val nativeStarted = AtomicBoolean(false)
     private var startConfig: StartConfig? = null
     private var surface: Surface? = null
@@ -29,10 +31,32 @@ class WaylandServerService : Service() {
 
     private val platformListener =
         object : WaylandNativeBridge.PlatformListener {
-            override fun onGuestClipboardText(text: String) {
-                mainHandler.post {
-                    sendEvent(WaylandServerProtocol.EVENT_CLIPBOARD_TEXT) {
-                        putString(WaylandServerProtocol.KEY_TEXT, text)
+            override fun onGuestClipboardContent(
+                plain: String?,
+                html: String?,
+                uriList: String?,
+                image: ByteArray?,
+                imageMime: String?,
+            ) {
+                ioExecutor.execute {
+                    var imagePath: String? = null
+                    if (image != null && image.isNotEmpty()) {
+                        val directory = File(cacheDir, "wayland-clipboard")
+                        directory.mkdirs()
+                        val extension = imageExtension(imageMime)
+                        val file = File(directory, "incoming.$extension")
+                        runCatching { file.writeBytes(image) }
+                            .onSuccess { imagePath = file.absolutePath }
+                            .onFailure { Log.w(TAG, "Could not store clipboard image", it) }
+                    }
+                    mainHandler.post {
+                        sendEvent(WaylandServerProtocol.EVENT_CLIPBOARD_CONTENT) {
+                            putString(WaylandServerProtocol.KEY_TEXT, plain)
+                            putString(WaylandServerProtocol.KEY_HTML, html)
+                            putString(WaylandServerProtocol.KEY_URI_LIST, uriList)
+                            putString(WaylandServerProtocol.KEY_IMAGE_PATH, imagePath)
+                            putString(WaylandServerProtocol.KEY_IMAGE_MIME, imageMime)
+                        }
                     }
                 }
             }
@@ -41,6 +65,7 @@ class WaylandServerService : Service() {
                 enabled: Boolean,
                 contentHint: Int,
                 contentPurpose: Int,
+                availableActions: Int,
                 surroundingText: String,
                 cursor: Int,
                 anchor: Int,
@@ -54,6 +79,7 @@ class WaylandServerService : Service() {
                         putBoolean(WaylandServerProtocol.KEY_ENABLED, enabled)
                         putInt(WaylandServerProtocol.KEY_CONTENT_HINT, contentHint)
                         putInt(WaylandServerProtocol.KEY_CONTENT_PURPOSE, contentPurpose)
+                        putInt(WaylandServerProtocol.KEY_AVAILABLE_ACTIONS, availableActions)
                         putString(WaylandServerProtocol.KEY_SURROUNDING_TEXT, surroundingText)
                         putInt(WaylandServerProtocol.KEY_CURSOR, cursor)
                         putInt(WaylandServerProtocol.KEY_ANCHOR, anchor)
@@ -64,8 +90,31 @@ class WaylandServerService : Service() {
                     }
                 }
             }
-        }
 
+            override fun onTextInputPanel(show: Boolean) {
+                mainHandler.post {
+                    sendEvent(WaylandServerProtocol.EVENT_TEXT_INPUT_PANEL) {
+                        putBoolean(WaylandServerProtocol.KEY_SHOW, show)
+                    }
+                }
+            }
+
+            override fun onPointerCursorVisible(visible: Boolean) {
+                mainHandler.post {
+                    sendEvent(WaylandServerProtocol.EVENT_CURSOR_VISIBLE) {
+                        putBoolean(WaylandServerProtocol.KEY_VISIBLE, visible)
+                    }
+                }
+            }
+
+            override fun onPointerCursorShape(shape: Int) {
+                mainHandler.post {
+                    sendEvent(WaylandServerProtocol.EVENT_CURSOR_SHAPE) {
+                        putInt(WaylandServerProtocol.KEY_SHAPE, shape)
+                    }
+                }
+            }
+        }
     private val messenger by lazy {
         Messenger(
             Handler(Looper.getMainLooper()) { message ->
@@ -80,12 +129,79 @@ class WaylandServerService : Service() {
                     WaylandServerProtocol.MESSAGE_POINTER_AXIS -> handlePointerAxis(message)
                     WaylandServerProtocol.MESSAGE_POINTER_BUTTON -> handlePointerButton(message)
                     WaylandServerProtocol.MESSAGE_KEY -> handleKey(message)
+                    WaylandServerProtocol.MESSAGE_TOUCH_DOWN -> handleTouchDown(message)
+                    WaylandServerProtocol.MESSAGE_TOUCH_MOTION -> handleTouchMotion(message)
+                    WaylandServerProtocol.MESSAGE_TOUCH_UP -> handleTouchUp(message)
+                    WaylandServerProtocol.MESSAGE_TOUCH_FRAME -> {
+                        if (nativeStarted.get()) WaylandNativeBridge.nativeTouchFrame()
+                    }
+                    WaylandServerProtocol.MESSAGE_TOUCH_CANCEL -> {
+                        if (nativeStarted.get()) WaylandNativeBridge.nativeTouchCancel()
+                    }
+                    WaylandServerProtocol.MESSAGE_GESTURE_SWIPE_BEGIN -> {
+                        if (nativeStarted.get()) {
+                            WaylandNativeBridge.nativeGestureSwipeBegin(
+                                message.data.getInt(WaylandServerProtocol.KEY_FINGERS, 0),
+                            )
+                        }
+                    }
+                    WaylandServerProtocol.MESSAGE_GESTURE_SWIPE_UPDATE -> {
+                        if (nativeStarted.get()) {
+                            WaylandNativeBridge.nativeGestureSwipeUpdate(
+                                message.data.getDouble(WaylandServerProtocol.KEY_DELTA_X, 0.0),
+                                message.data.getDouble(WaylandServerProtocol.KEY_DELTA_Y, 0.0),
+                            )
+                        }
+                    }
+                    WaylandServerProtocol.MESSAGE_GESTURE_SWIPE_END -> {
+                        if (nativeStarted.get()) {
+                            WaylandNativeBridge.nativeGestureSwipeEnd(
+                                message.data.getBoolean(WaylandServerProtocol.KEY_CANCELLED, false),
+                            )
+                        }
+                    }
+                    WaylandServerProtocol.MESSAGE_GESTURE_PINCH_BEGIN -> {
+                        if (nativeStarted.get()) {
+                            WaylandNativeBridge.nativeGesturePinchBegin(
+                                message.data.getInt(WaylandServerProtocol.KEY_FINGERS, 0),
+                            )
+                        }
+                    }
+                    WaylandServerProtocol.MESSAGE_GESTURE_PINCH_UPDATE -> {
+                        if (nativeStarted.get()) {
+                            WaylandNativeBridge.nativeGesturePinchUpdate(
+                                message.data.getDouble(WaylandServerProtocol.KEY_DELTA_X, 0.0),
+                                message.data.getDouble(WaylandServerProtocol.KEY_DELTA_Y, 0.0),
+                                message.data.getDouble(WaylandServerProtocol.KEY_SCALE, 1.0),
+                                message.data.getDouble(WaylandServerProtocol.KEY_ROTATION, 0.0),
+                            )
+                        }
+                    }
+                    WaylandServerProtocol.MESSAGE_GESTURE_PINCH_END -> {
+                        if (nativeStarted.get()) {
+                            WaylandNativeBridge.nativeGesturePinchEnd(
+                                message.data.getBoolean(WaylandServerProtocol.KEY_CANCELLED, false),
+                            )
+                        }
+                    }
+                    WaylandServerProtocol.MESSAGE_GESTURE_HOLD_BEGIN -> {
+                        if (nativeStarted.get()) {
+                            WaylandNativeBridge.nativeGestureHoldBegin(
+                                message.data.getInt(WaylandServerProtocol.KEY_FINGERS, 0),
+                            )
+                        }
+                    }
+                    WaylandServerProtocol.MESSAGE_GESTURE_HOLD_END -> {
+                        if (nativeStarted.get()) {
+                            WaylandNativeBridge.nativeGestureHoldEnd(
+                                message.data.getBoolean(WaylandServerProtocol.KEY_CANCELLED, false),
+                            )
+                        }
+                    }
                     WaylandServerProtocol.MESSAGE_TEXT_COMMIT -> handleTextCommand(message) { text ->
                         WaylandNativeBridge.nativeTextInputCommit(text)
                     }
-                    WaylandServerProtocol.MESSAGE_TEXT_PREEDIT -> handleTextCommand(message) { text ->
-                        WaylandNativeBridge.nativeTextInputPreedit(text)
-                    }
+                    WaylandServerProtocol.MESSAGE_TEXT_PREEDIT -> handleTextPreedit(message)
                     WaylandServerProtocol.MESSAGE_TEXT_DELETE -> handleTextDelete(message)
                     WaylandServerProtocol.MESSAGE_TEXT_ACTION -> handleTextAction(message)
                     WaylandServerProtocol.MESSAGE_CLIPBOARD_SET -> handleClipboardSet(message)
@@ -111,6 +227,7 @@ class WaylandServerService : Service() {
     override fun onDestroy() {
         stopNativeLocked(notifyState = false)
         WaylandNativeBridge.setPlatformListener(null)
+        ioExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -354,12 +471,58 @@ class WaylandServerService : Service() {
         if (!nativeStarted.get()) return
         val dx = message.data.getDouble(WaylandServerProtocol.KEY_AXIS_X, 0.0)
         val dy = message.data.getDouble(WaylandServerProtocol.KEY_AXIS_Y, 0.0)
-        WaylandNativeBridge.nativePointerAxis(dx, dy)
+        val source = message.data.getInt(WaylandServerProtocol.KEY_SOURCE, 1)
+        val discreteX = message.data.getBoolean(WaylandServerProtocol.KEY_DISCRETE_X, false)
+        val stepsX = message.data.getInt(WaylandServerProtocol.KEY_STEPS_X, 0)
+        val discreteY = message.data.getBoolean(WaylandServerProtocol.KEY_DISCRETE_Y, false)
+        val stepsY = message.data.getInt(WaylandServerProtocol.KEY_STEPS_Y, 0)
+        WaylandNativeBridge.nativePointerAxis(
+            dx,
+            dy,
+            source,
+            discreteX,
+            stepsX,
+            discreteY,
+            stepsY,
+        )
+    }
+
+    private fun handleTouchDown(message: Message) {
+        if (!nativeStarted.get()) return
+        WaylandNativeBridge.nativeTouchDown(
+            message.data.getDouble(WaylandServerProtocol.KEY_X, 0.0),
+            message.data.getDouble(WaylandServerProtocol.KEY_Y, 0.0),
+            message.data.getInt(WaylandServerProtocol.KEY_POINTER_ID, 0),
+        )
+    }
+
+    private fun handleTouchMotion(message: Message) {
+        if (!nativeStarted.get()) return
+        WaylandNativeBridge.nativeTouchMotion(
+            message.data.getDouble(WaylandServerProtocol.KEY_X, 0.0),
+            message.data.getDouble(WaylandServerProtocol.KEY_Y, 0.0),
+            message.data.getInt(WaylandServerProtocol.KEY_POINTER_ID, 0),
+        )
+    }
+
+    private fun handleTouchUp(message: Message) {
+        if (!nativeStarted.get()) return
+        WaylandNativeBridge.nativeTouchUp(
+            message.data.getInt(WaylandServerProtocol.KEY_POINTER_ID, 0),
+        )
     }
 
     private fun handleTextCommand(message: Message, action: (String) -> Unit) {
         if (!nativeStarted.get()) return
         action(message.data.getString(WaylandServerProtocol.KEY_TEXT).orEmpty())
+    }
+
+    private fun handleTextPreedit(message: Message) {
+        if (!nativeStarted.get()) return
+        val text = message.data.getString(WaylandServerProtocol.KEY_TEXT).orEmpty()
+        val cursorBytes =
+            message.data.getInt(WaylandServerProtocol.KEY_CURSOR_BYTES, 0)
+        WaylandNativeBridge.nativeTextInputPreedit(text, cursorBytes)
     }
 
     private fun handleTextDelete(message: Message) {
@@ -379,8 +542,14 @@ class WaylandServerService : Service() {
 
     private fun handleClipboardSet(message: Message) {
         if (!nativeStarted.get()) return
-        val text = message.data.getString(WaylandServerProtocol.KEY_TEXT).orEmpty()
-        WaylandNativeBridge.nativeSetClipboardText(text)
+        val data = message.data
+        WaylandNativeBridge.nativeSetClipboardContent(
+            data.getString(WaylandServerProtocol.KEY_TEXT),
+            data.getString(WaylandServerProtocol.KEY_HTML),
+            data.getString(WaylandServerProtocol.KEY_URI_LIST),
+            data.getString(WaylandServerProtocol.KEY_IMAGE_PATH),
+            data.getString(WaylandServerProtocol.KEY_IMAGE_MIME),
+        )
     }
 
     private fun handlePointerButton(message: Message) {
@@ -446,6 +615,15 @@ class WaylandServerService : Service() {
         val height: Int,
         val refresh: Int,
     )
+
+    private fun imageExtension(mime: String?): String =
+        when (mime?.lowercase()) {
+            "image/png" -> "png"
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            else -> "bin"
+        }
 
     private companion object {
         const val TAG = "uDroid-WaylandService"
