@@ -1,0 +1,25 @@
+# termux_arch|repository|package|version|repository_path|sha256
+aarch64|main|libwayland|1.26.0|pool/main/libw/libwayland/libwayland_1.26.0_aarch64.deb|f03ea02f7d523399514e2463c5459dab234b802bbda41a61c0340b4011dc773d
+aarch64|main|libwayland-protocols|1.49|pool/main/libw/libwayland-protocols/libwayland-protocols_1.49_all.deb|1d7da0eb53035445ab6074bcf718e1059b1b4ee7d9e39640cba9d6f34d8e404e
+aarch64|main|libpixman|0.46.4-1|pool/main/libp/libpixman/libpixman_0.46.4-1_aarch64.deb|364b8c82ff68f8513930e5d413459fb7c52eccc7ba75a97a8c5a38760eee8d33
+aarch64|main|libdrm|2.4.134|pool/main/libd/libdrm/libdrm_2.4.134_aarch64.deb|0cbe82140cf325c15473fbf53a3711fc7a2fb88e36a3eea58a3267c461ab4a17
+aarch64|main|libffi|3.8.3|pool/main/libf/libffi/libffi_3.8.3_aarch64.deb|b02d4d1ce52c70c621f2c550d4b79b465b5ab4b89a0f29719657ccef946de73b
+aarch64|main|libandroid-support|29-1|pool/main/liba/libandroid-support/libandroid-support_29-1_aarch64.deb|f2f145d6135ad4843ac9670153be3e3944dc1e6f1736d46d2306c28f2b86f517
+aarch64|x11|libxkbcommon|1.13.3|pool/main/libx/libxkbcommon/libxkbcommon_1.13.3_aarch64.deb|f6cacdee4067d602eabbef31cfb728f3aa01323b6304529813e5458e66dc7e69
+arm|main|libwayland|1.26.0|pool/main/libw/libwayland/libwayland_1.26.0_arm.deb|f04d97793c3f66298754ac5d2ffb5bc048e3e75c04f875a81e4c7d16e0bb97a2
+arm|main|libwayland-protocols|1.49|pool/main/libw/libwayland-protocols/libwayland-protocols_1.49_all.deb|1d7da0eb53035445ab6074bcf718e1059b1b4ee7d9e39640cba9d6f34d8e404e
+arm|main|libpixman|0.46.4-1|pool/main/libp/libpixman/libpixman_0.46.4-1_arm.deb|72c7190536929125f3daa958ad72152d128c2ef87a828e67228202086b64d4e3
+arm|main|libdrm|2.4.134|pool/main/libd/libdrm/libdrm_2.4.134_arm.deb|8b3262d8f1ec3abf13c41ad3d4745e6fc1276cad22af9c44a8e7a260e713c21a
+arm|main|libffi|3.8.3|pool/main/libf/libffi/libffi_3.8.3_arm.deb|c1a1bf4fc6e4bc1423f04cccc0d88d2b21d8f96b8b2669288caa3ac0a9a0e2db
+arm|main|libandroid-support|29-1|pool/main/liba/libandroid-support/libandroid-support_29-1_arm.deb|67150f1cb050d4852cb21d2b138676c68920b2ec7f059795b287b75cf2cf6cb6
+arm|x11|libxkbcommon|1.13.3|pool/main/libx/libxkbcommon/libxkbcommon_1.13.3_arm.deb|17332d90d470097fd9c74036991b24548dac2fc7a8b640245ed5b0c88f43b44b
+x86_64|main|libwayland|1.26.0|pool/main/libw/libwayland/libwayland_1.26.0_x86_64.deb|f7baf22d7ce1c3b6677308387dee2b3c1a4f1dec420103d7aebdf1d8fecdcf9c
+x86_64|main|libwayland-protocols|1.49|pool/main/libw/libwayland-protocols/libwayland-protocols_1.49_all.deb|1d7da0eb53035445ab6074bcf718e1059b1b4ee7d9e39640cba9d6f34d8e404e
+x86_64|main|libpixman|0.46.4-1|pool/main/libp/libpixman/libpixman_0.46.4-1_x86_64.deb|169e3ce2e2adf1cbb51c39fc7e7e2532f519b3e5362fef24e895d6c98e82a8f5
+x86_64|main|libdrm|2.4.134|pool/main/libd/libdrm/libdrm_2.4.134_x86_64.deb|7d374e5286a4764b7329bff3b2690e9e2498c8fba86e2624cc35b276d710bb08
+x86_64|main|libffi|3.8.3|pool/main/libf/libffi/libffi_3.8.3_x86_64.deb|b75e943f172715eaea431536a82993fcb5faecbcd35594155191ba99f371e473
+x86_64|main|libandroid-support|29-1|pool/main/liba/libandroid-support/libandroid-support_29-1_x86_64.deb|665900760c05959ec076082a0941f05bd452f301e5a70bdfa7383fd3404d44d5
+x86_64|x11|libxkbcommon|1.13.3|pool/main/libx/libxkbcommon/libxkbcommon_1.13.3_x86_64.deb|c88a3da4b56e282b7dd0e4fe3089b0f7848a69dc1a30f819917c6d94d861342b
+aarch64|x11|xkeyboard-config|2.49|pool/main/x/xkeyboard-config/xkeyboard-config_2.49_all.deb|9523dbe04fd7fba2218451813041872957dca459d86dfed9c23a3b247e8fa371
+arm|x11|xkeyboard-config|2.49|pool/main/x/xkeyboard-config/xkeyboard-config_2.49_all.deb|9523dbe04fd7fba2218451813041872957dca459d86dfed9c23a3b247e8fa371
+x86_64|x11|xkeyboard-config|2.49|pool/main/x/xkeyboard-config/xkeyboard-config_2.49_all.deb|9523dbe04fd7fba2218451813041872957dca459d86dfed9c23a3b247e8fa371

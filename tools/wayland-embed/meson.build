@@ -1,0 +1,30 @@
+udroid_wayland = shared_library(
+	'udroid_wayland',
+	[
+		'udroid_wayland.c',
+		'android.c',
+		'../kiosk-shell/kiosk-shell.c',
+		'../kiosk-shell/kiosk-shell-grab.c',
+		input_method_unstable_v1_server_protocol_h,
+		input_method_unstable_v1_protocol_c,
+	],
+	include_directories: [
+		common_inc,
+		include_directories('..'),
+		include_directories('../frontend'),
+	],
+	dependencies: [
+		dep_libweston_private,
+		dep_libshared,
+		dep_libm,
+		dep_libdl,
+		dep_threads,
+		dep_pixman,
+		dep_wayland_server,
+		dep_xkbcommon,
+		dep_libdrm,
+		cc.find_library('android'),
+		cc.find_library('log'),
+	],
+	install: true,
+)

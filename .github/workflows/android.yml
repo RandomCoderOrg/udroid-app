@@ -91,8 +91,12 @@ jobs:
             flex \
             git \
             libarchive-tools \
+            libexpat1-dev \
+            meson \
             ninja-build \
             patch \
+            patchelf \
+            pkg-config \
             python3 \
             unzip \
             xz-utils \
@@ -114,6 +118,13 @@ jobs:
             test -f "build/native-jni/${abi}/libproot-loader.so"
             test -f "build/native-jni/${abi}/libtermux.so"
             test -f "build/native-jni/${abi}/libudroid_ahb_presenter.so"
+            test -f "build/runtime-stage/runtime/${abi}/xkb/rules/evdev"
+            for library in \
+              libandroid-support.so libdrm.so libffi.so libpixman-1.so \
+              libudroid_wayland.so libwayland-client.so libwayland-server.so \
+              libxkbcommon.so; do
+              test -f "build/native-jni/${abi}/${library}"
+            done
           done
           test -f build/native-jni/arm64-v8a/libchroot-ng.so
 
@@ -166,7 +177,11 @@ jobs:
         run: |
           for abi in arm64-v8a armeabi-v7a x86_64; do
             mkdir -p "app/src/main/jniLibs/${abi}"
-            for library in libproot-loader.so libtermux.so libudroid_ahb_presenter.so; do
+            for library in \
+              libproot-loader.so libtermux.so libudroid_ahb_presenter.so \
+              libandroid-support.so libdrm.so libffi.so libpixman-1.so \
+              libudroid_wayland.so libwayland-client.so libwayland-server.so \
+              libxkbcommon.so; do
               install -m 755 "native-jni/${abi}/${library}" "app/src/main/jniLibs/${abi}/${library}"
             done
           done
@@ -322,7 +337,11 @@ jobs:
         run: |
           listing="$(unzip -Z1 "${APK_PATH}")"
           for abi in arm64-v8a armeabi-v7a x86_64; do
-            for library in libproot-loader.so libtermux.so libudroid_ahb_presenter.so; do
+            for library in \
+              libproot-loader.so libtermux.so libudroid_ahb_presenter.so \
+              libandroid-support.so libdrm.so libffi.so libpixman-1.so \
+              libudroid_wayland.so libwayland-client.so libwayland-server.so \
+              libxkbcommon.so; do
               grep -Fx "lib/${abi}/${library}" <<<"${listing}" >/dev/null
             done
           done

@@ -1,5 +1,6 @@
 package org.randomcoder.udroid.ui
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -59,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
@@ -336,6 +338,7 @@ internal fun LinuxSystemPage(
                 SystemSessionsCard(
                     scanning = scanLoading,
                     environment = selectedEnvironment,
+                    waylandRootfsName = rootfs.name,
                     desktopPhase = desktop.phase,
                     desktopRunning = desktopRunning,
                     desktopBusy = desktopBusy,
@@ -442,6 +445,7 @@ internal fun LinuxSystemPage(
                 SystemSessionsCard(
                     scanning = scanLoading,
                     environment = selectedEnvironment,
+                    waylandRootfsName = rootfs.name,
                     desktopPhase = desktop.phase,
                     desktopRunning = desktopRunning,
                     desktopBusy = desktopBusy,
@@ -946,6 +950,7 @@ private fun LeadIcon(icon: ImageVector) {
 private fun SystemSessionsCard(
     scanning: Boolean,
     environment: DesktopEnvironment?,
+    waylandRootfsName: String? = null,
     desktopPhase: DesktopSessionPhase,
     desktopRunning: Boolean,
     desktopBusy: Boolean,
@@ -1025,6 +1030,32 @@ private fun SystemSessionsCard(
                         null
                     },
             )
+            if (!waylandRootfsName.isNullOrBlank()) {
+                HorizontalDivider(color = UdroidLine)
+                val context = LocalContext.current
+                SessionBlock(
+                    icon = Icons.Rounded.DesktopWindows,
+                    title = "Wayland preview",
+                    status = "Experimental embedded Weston session",
+                    live = false,
+                    buttons = {
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                context.startActivity(
+                                    WaylandSessionActivity.intent(context, waylandRootfsName),
+                                )
+                            },
+                        ) {
+                            Icon(Icons.Rounded.DesktopWindows, contentDescription = null)
+                            Text(
+                                "Open Wayland preview",
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                    },
+                )
+            }
             if (linuxRunning) {
                 HorizontalDivider(color = UdroidLine)
                 SessionBlock(

@@ -129,6 +129,18 @@
             android:exported="false"
             android:process=":x11"
             android:stopWithTask="false" />
+
+        <service
+            android:name=".wayland.WaylandServerService"
+            android:exported="false"
+            android:process=":wayland"
+            android:stopWithTask="false" />
+
+        <activity
+            android:name=".ui.WaylandSessionActivity"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:exported="false"
+            android:theme="@style/Theme.Udroid" />
     </application>
 
 </manifest>

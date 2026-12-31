@@ -71,6 +71,7 @@ def require_files(stage: Path, abi: str) -> None:
         "runtime_probe",
         "pulseaudio-runtime.zip",
         "jni/libXlorie.so",
+        "xkb/rules/evdev",
     ]
     if abi == "arm64-v8a":
         required.extend(

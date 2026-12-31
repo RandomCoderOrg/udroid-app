@@ -1,0 +1,324 @@
+package org.randomcoder.udroid.wayland
+
+import android.app.Service
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.system.Os
+import android.util.Log
+import android.view.Surface
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+class WaylandServerService : Service() {
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val nativeStarted = AtomicBoolean(false)
+    private var startConfig: StartConfig? = null
+    private var surface: Surface? = null
+    private var surfaceWidth = 0
+    private var surfaceHeight = 0
+    private var activeSurface: Surface? = null
+    private var activeWidth = 0
+    private var activeHeight = 0
+    private var statusClient: Messenger? = null
+    private var bootId: String? = null
+
+    private val messenger by lazy {
+        Messenger(
+            Handler(Looper.getMainLooper()) { message ->
+                when (message.what) {
+                    WaylandServerProtocol.MESSAGE_START -> handleStart(message)
+                    WaylandServerProtocol.MESSAGE_STOP -> handleStop(message)
+                    WaylandServerProtocol.MESSAGE_SURFACE -> handleSurface(message)
+                    WaylandServerProtocol.MESSAGE_GEOMETRY -> handleGeometry(message)
+                    WaylandServerProtocol.MESSAGE_POINTER_MOTION -> handlePointerMotion(message)
+                    WaylandServerProtocol.MESSAGE_POINTER_BUTTON -> handlePointerButton(message)
+                    WaylandServerProtocol.MESSAGE_KEY -> handleKey(message)
+                    else -> return@Handler false
+                }
+                true
+            },
+        )
+    }
+
+    override fun onBind(intent: Intent?): IBinder = messenger.binder
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        stopNativeLocked(notifyState = false)
+        return false
+    }
+
+    override fun onDestroy() {
+        stopNativeLocked(notifyState = false)
+        super.onDestroy()
+    }
+
+    private fun handleStart(message: Message) {
+        if (message.arg1 != WaylandServerProtocol.VERSION) {
+            reply(
+                message.replyTo,
+                WaylandServerProtocol.STATE_FAILED,
+                "Unsupported Wayland Binder protocol ${message.arg1}",
+            )
+            return
+        }
+        val data = message.data
+        statusClient = message.replyTo
+        bootId = data.getString(WaylandServerProtocol.KEY_BOOT_ID)
+        val runtimeDirectory =
+            requireNotNull(data.getString(WaylandServerProtocol.KEY_RUNTIME_DIRECTORY)) {
+                "Missing Wayland runtime directory"
+            }.let(::File)
+        val xkbRoot =
+            requireNotNull(data.getString(WaylandServerProtocol.KEY_XKB_ROOT)) {
+                "Missing XKB data directory"
+            }.let(::File)
+        runCatching {
+            prepareRuntime(runtimeDirectory, xkbRoot)
+            startConfig =
+                StartConfig(
+                    width = data.getInt(WaylandServerProtocol.KEY_WIDTH, 0),
+                    height = data.getInt(WaylandServerProtocol.KEY_HEIGHT, 0),
+                    refresh = data.getInt(WaylandServerProtocol.KEY_REFRESH, 60_000),
+                )
+            reply(
+                statusClient,
+                WaylandServerProtocol.STATE_STARTING,
+                "Starting embedded Weston display",
+                bootId = bootId,
+            )
+            startNativeIfReady()
+        }.onFailure { error ->
+            Log.e(TAG, "Embedded Wayland start failed", error)
+            stopNativeLocked(notifyState = false)
+            reply(
+                statusClient,
+                WaylandServerProtocol.STATE_FAILED,
+                error.message ?: error.javaClass.simpleName,
+                bootId = bootId,
+            )
+        }
+    }
+
+    private fun prepareRuntime(
+        runtimeDirectory: File,
+        xkbRoot: File,
+    ) {
+        val filesRoot = filesDir.canonicalFile
+        val runtime = runtimeDirectory.canonicalFile
+        require(
+            runtime.path == filesRoot.path ||
+                runtime.path.startsWith(filesRoot.path + File.separator),
+        ) {
+            "Wayland runtime directory must stay in app-private storage"
+        }
+        check(runtime.isDirectory || runtime.mkdirs()) {
+            "Could not create the Wayland runtime directory"
+        }
+        Os.chmod(runtime.absolutePath, 0x1c0) // 0700
+        require(xkbRoot.isDirectory) {
+            "XKB data is missing at ${xkbRoot.absolutePath}"
+        }
+        val westonConfig = File(runtime, "weston.ini")
+        westonConfig.writeText("[shell]\nbackground-color=0xff1e4f8a\n")
+        Os.chmod(westonConfig.absolutePath, 0x180) // 0600
+        val socket = File(runtime, WaylandRuntimePaths.SOCKET_NAME)
+        if (socket.exists() && !socket.delete()) {
+            error("Could not remove the stale Wayland socket")
+        }
+        Os.setenv("XDG_RUNTIME_DIR", runtime.absolutePath, true)
+        Os.setenv("XKB_CONFIG_ROOT", xkbRoot.canonicalPath, true)
+        Os.setenv("WESTON_CONFIG_FILE", westonConfig.canonicalPath, true)
+        Os.setenv("WAYLAND_DISPLAY", WaylandRuntimePaths.SOCKET_NAME, true)
+    }
+
+    private fun handleSurface(message: Message) {
+        @Suppress("DEPRECATION")
+        val updated = message.data.getParcelable<Surface>(WaylandServerProtocol.KEY_SURFACE)
+        surface = updated
+        surfaceWidth = message.data.getInt(WaylandServerProtocol.KEY_WIDTH, surfaceWidth)
+        surfaceHeight = message.data.getInt(WaylandServerProtocol.KEY_HEIGHT, surfaceHeight)
+        runCatching { startNativeIfReady() }
+            .onFailure { error ->
+                Log.e(TAG, "Could not attach Wayland surface", error)
+                stopNativeLocked(notifyState = false)
+                reply(
+                    statusClient,
+                    WaylandServerProtocol.STATE_FAILED,
+                    error.message ?: error.javaClass.simpleName,
+                    bootId = bootId,
+                )
+            }
+    }
+
+    private fun handleGeometry(message: Message) {
+        val width = message.data.getInt(WaylandServerProtocol.KEY_WIDTH, surfaceWidth)
+        val height = message.data.getInt(WaylandServerProtocol.KEY_HEIGHT, surfaceHeight)
+        if (width == surfaceWidth && height == surfaceHeight) return
+        surfaceWidth = width
+        surfaceHeight = height
+        runCatching { startNativeIfReady() }
+            .onFailure { error ->
+                Log.e(TAG, "Could not resize Wayland surface", error)
+                stopNativeLocked(notifyState = false)
+                reply(
+                    statusClient,
+                    WaylandServerProtocol.STATE_FAILED,
+                    error.message ?: error.javaClass.simpleName,
+                    bootId = bootId,
+                )
+            }
+    }
+
+    private fun startNativeIfReady() {
+        val config = startConfig ?: return
+        val currentSurface = surface ?: run {
+            stopNativeLocked(notifyState = false)
+            return
+        }
+        if (!currentSurface.isValid) return
+        val width = surfaceWidth
+        val height = surfaceHeight
+        if (width <= 0 || height <= 0) return
+        if (
+            nativeStarted.get() &&
+                activeSurface === currentSurface &&
+                activeWidth == width &&
+                activeHeight == height
+        ) {
+            return
+        }
+        stopNativeLocked(notifyState = false)
+        WaylandNativeBridge.ensureLoaded(this)
+        val started =
+            WaylandNativeBridge.nativeStart(
+                currentSurface,
+                width,
+                height,
+                config.refresh,
+                WaylandRuntimePaths.SOCKET_NAME,
+            )
+        if (!started) {
+            error("libudroid_wayland rejected the display configuration")
+        }
+        nativeStarted.set(true)
+        activeSurface = currentSurface
+        activeWidth = width
+        activeHeight = height
+
+        val socket = WaylandRuntimePaths.displaySocket(this)
+        var waited = 0
+        while (!socket.exists() && waited < 3000) {
+            Thread.sleep(50)
+            waited += 50
+        }
+        if (!socket.exists()) {
+            stopNativeLocked(notifyState = false)
+            error("Wayland socket did not appear at ${socket.absolutePath}")
+        }
+        reply(
+            statusClient,
+            WaylandServerProtocol.STATE_READY,
+            "Embedded Weston display is ready",
+            socket.absolutePath,
+            bootId,
+        )
+    }
+
+    private fun stopNativeLocked(notifyState: Boolean) {
+        if (nativeStarted.compareAndSet(true, false)) {
+            runCatching { WaylandNativeBridge.nativeStop() }
+                .onFailure { Log.w(TAG, "Could not stop embedded Weston", it) }
+            activeSurface = null
+            activeWidth = 0
+            activeHeight = 0
+            runCatching {
+                val socket = WaylandRuntimePaths.displaySocket(this)
+                if (socket.exists()) socket.delete()
+            }
+        }
+        if (notifyState) {
+            reply(
+                statusClient,
+                WaylandServerProtocol.STATE_STOPPING,
+                "Stopping embedded Weston display",
+                bootId = bootId,
+            )
+        }
+    }
+
+    private fun handleStop(message: Message) {
+        stopNativeLocked(notifyState = true)
+        val target = message.replyTo ?: statusClient
+        if (target !== statusClient) {
+            reply(
+                target,
+                WaylandServerProtocol.STATE_STOPPING,
+                "Stopping embedded Weston display",
+                bootId = bootId,
+            )
+        }
+        mainHandler.postDelayed(::stopSelf, STOP_EXIT_DELAY_MILLIS)
+    }
+
+    private fun handlePointerMotion(message: Message) {
+        if (!nativeStarted.get()) return
+        val dx = message.data.getDouble(WaylandServerProtocol.KEY_DELTA_X, 0.0)
+        val dy = message.data.getDouble(WaylandServerProtocol.KEY_DELTA_Y, 0.0)
+        WaylandNativeBridge.nativePointerMotionRelative(dx, dy)
+    }
+
+    private fun handlePointerButton(message: Message) {
+        if (!nativeStarted.get()) return
+        val button = message.data.getInt(WaylandServerProtocol.KEY_BUTTON, 272)
+        val pressed = message.data.getBoolean(WaylandServerProtocol.KEY_PRESSED, false)
+        WaylandNativeBridge.nativePointerButton(button, pressed)
+    }
+
+    private fun handleKey(message: Message) {
+        if (!nativeStarted.get()) return
+        val keycode = message.data.getInt(WaylandServerProtocol.KEY_KEYCODE, 0)
+        val pressed = message.data.getBoolean(WaylandServerProtocol.KEY_PRESSED, false)
+        WaylandNativeBridge.nativeKey(keycode, pressed)
+    }
+
+    private fun reply(
+        client: Messenger?,
+        state: String,
+        detail: String,
+        socketPath: String? = null,
+        bootId: String? = null,
+    ) {
+        if (client == null) return
+        val response =
+            Message.obtain(null, WaylandServerProtocol.MESSAGE_STATUS).apply {
+                arg1 = WaylandServerProtocol.VERSION
+                data =
+                    Bundle().apply {
+                        putString(WaylandServerProtocol.KEY_STATE, state)
+                        putString(WaylandServerProtocol.KEY_DETAIL, detail)
+                        putString(WaylandServerProtocol.KEY_BOOT_ID, bootId)
+                        if (socketPath != null) {
+                            putString(WaylandServerProtocol.KEY_SOCKET_PATH, socketPath)
+                        }
+                    }
+            }
+        runCatching { client.send(response) }
+            .onFailure { Log.w(TAG, "Could not send Wayland state", it) }
+    }
+
+    private data class StartConfig(
+        val width: Int,
+        val height: Int,
+        val refresh: Int,
+    )
+
+    private companion object {
+        const val TAG = "uDroid-WaylandService"
+        const val STOP_EXIT_DELAY_MILLIS = 100L
+    }
+}

@@ -354,6 +354,7 @@ object ProotMountResolver {
     fun sessionMounts(
         x11SocketDirectory: String?,
         audioAuthDirectory: String?,
+        waylandRuntimeDirectory: String? = null,
     ): List<ResolvedProotMount> =
         buildList {
             if (x11SocketDirectory != null) {
@@ -386,6 +387,15 @@ object ProotMountResolver {
                         hostSource = audioAuthDirectory,
                         guestTarget = "/tmp/.udroid-pulse",
                         origin = "runtime:audio",
+                    ),
+                )
+            }
+            if (waylandRuntimeDirectory != null) {
+                add(
+                    ResolvedProotMount(
+                        hostSource = waylandRuntimeDirectory,
+                        guestTarget = "/tmp/udroid-wayland",
+                        origin = "runtime:wayland",
                     ),
                 )
             }

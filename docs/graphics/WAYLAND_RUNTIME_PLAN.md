@@ -1,6 +1,6 @@
 # Wayland runtime plan
 
-Status: proposal, 2026-12-12
+Status: proposal with embedded Weston checkpoint, 2026-12-12; updated 2026-12-31
 
 ## Purpose
 
@@ -211,6 +211,36 @@ Wayland stack.
 Decision criteria, in order: correct pixels on all devices, input/IME and
 clipboard parity with the X11 session, fd and buffer lifetime under PRoot,
 then maintenance cost, then desktop-environment coverage.
+
+## Embedded Weston host-backend checkpoint (2026-12-31)
+
+The first Wayland checkpoint chooses embedded Weston 14.0.2 with a minimal
+uDroid Android output backend, keeping X11/Lorie as the default and fallback.
+The compositor is compiled statically into `libudroid_wayland.so` with the
+Pixman renderer and kiosk shell; Wayland dependencies are pinned in
+`tools/wayland-packages.tsv` and xkeyboard-config is staged in each runtime
+pack under `runtime/<abi>/xkb`.
+
+The app runs embedded Weston in a dedicated `:wayland` service. The
+experimental `WaylandSessionActivity` presents its Android `Surface` and
+forwards pointer, touch, and key input over Binder. Guest clients connect to
+the session runtime directory bind-mounted at `/tmp/udroid-wayland` with
+`WAYLAND_DISPLAY=wayland-0`; the preview test client is
+`/usr/bin/weston-simple-shm`.
+
+Verified on a connected Samsung SM-M326B (Android 13, arm64):
+
+- the kiosk-shell background renders on the Android `Surface`;
+- the `wayland-0` socket appears and `weston-simple-shm` renders through
+  PRoot;
+- pointer clicks/motion and XKB keyboard events reach a guest Wayland client;
+- stopping the activity, restarting the preview, and backgrounding/returning
+  to the activity recreate the compositor cleanly without leaving a stale
+  socket.
+
+This checkpoint is CPU-shared-memory only and forces a repaint tick; it is not
+yet a general desktop session or a replacement for the X11 path. GPU/DMA-BUF
+presentation, native input parity, and Xwayland remain follow-up work.
 
 ## Non-goals
 

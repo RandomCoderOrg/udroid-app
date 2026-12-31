@@ -88,6 +88,51 @@ files retain their existing MIT grants and may also be distributed under GPLv3
 as part of the combined application. Complete corresponding source includes
 this repository and all recursively pinned Termux:X11 submodules.
 
+## Embedded Weston and Wayland runtime
+
+- Weston project: <https://gitlab.freedesktop.org/wayland/weston>
+- Weston version: `14.0.2`
+- Weston source archive SHA-256:
+  `633f4e0f232ad150300c95ffcbc646fedf1349487bf389dbd2045fa69013d6e2`
+- Weston license: MIT
+- Local patch set: `patches/weston`
+- Local Android backend and embedding sources: `tools/wayland-embed`
+- Reproducible build script: `tools/build-wayland-assets.sh`
+
+Weston is compiled statically into the `libudroid_wayland.so` JNI library for
+each runtime-pack ABI, with Pixman rendering and a minimal uDroid Android
+output backend. The `libudroid_wayland.so` binary is distributed in the uDroid
+runtime pack and APK. It also embeds the upstream kiosk shell.
+
+The host `wayland-scanner` used during that build comes from:
+
+- Wayland project: <https://wayland.freedesktop.org/>
+- Wayland version: `1.26.0`
+- Wayland source archive SHA-256:
+  `56b3a985cbfe17a926e3bcf037e4d374f44eaa33f3a4b364549dddf0d324cebc`
+- Wayland license: MIT
+
+The Android runtime builds of Wayland client/server libraries, XKB, Pixman,
+libdrm, libffi, libandroid-support, and xkeyboard-config data are repackaged
+from pinned Termux packages:
+
+- Binary package repository: <https://packages.termux.dev/apt/termux-main/>
+  and <https://packages.termux.dev/apt/termux-x11/>
+- Package versions and SHA-256 values: `tools/wayland-packages.tsv`
+- Repackaging script: `tools/build-wayland-assets.sh`
+- Included packages and versions:
+  `libwayland 1.26.0`, `libwayland-protocols 1.49`,
+  `libpixman 0.46.4-1`, `libdrm 2.4.134`, `libffi 3.8.3`,
+  `libandroid-support 29-1`, `libxkbcommon 1.13.3`,
+  `xkeyboard-config 2.49`
+- Licenses as recorded by the Termux package metadata: MIT, except
+  `libandroid-support` (Apache-2.0, MIT) and `xkeyboard-config`
+  (HPND, MIT)
+
+The pinned manifest records every input package, repository path, and archive
+checksum used for all supported ABIs. Individual packages retain their
+upstream licenses.
+
 ## PulseAudio and Termux runtime libraries
 
 - PulseAudio project: <https://www.freedesktop.org/wiki/Software/PulseAudio/>

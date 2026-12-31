@@ -53,6 +53,11 @@ required_symbols=(
     "org.randomcoder.udroid.x11.X11NativeBridge android.os.ParcelFileDescriptor getXConnection()"
     "org.randomcoder.udroid.x11.X11NativeBridge void windowChanged(android.view.Surface)"
     "org.randomcoder.udroid.x11.X11NativeBridge void cursorWindowChanged(android.view.Surface)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge boolean nativeStart(android.view.Surface,int,int,int,java.lang.String)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeStop()"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativePointerMotionRelative(double,double)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativePointerButton(int,boolean)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeKey(int,boolean)"
 )
 
 missing=0

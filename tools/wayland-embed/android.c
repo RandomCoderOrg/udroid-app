@@ -1,0 +1,513 @@
+/*
+ * Minimal uDroid Android output backend for embedded Weston.
+ *
+ * Presents the composited output through a CPU copy into an Android
+ * ANativeWindow. Input is injected by the uDroid JNI wrapper through the
+ * helpers at the bottom of this file.
+ */
+
+#include "config.h"
+
+#include <assert.h>
+#include <android/native_window.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <libweston/libweston.h>
+#include <libweston/backend.h>
+#include <libweston/libweston-internal.h>
+
+#include "pixman-renderer.h"
+#include "shared/helpers.h"
+#include "shared/timespec-util.h"
+#include "shared/weston-drm-fourcc.h"
+#include "shared/xalloc.h"
+#include "linux-explicit-synchronization.h"
+#include "pixel-formats.h"
+#include "presentation-time-server-protocol.h"
+#include "udroid_wayland.h"
+
+#define DEFAULT_OUTPUT_REPAINT_REFRESH 60000 /* mHz */
+
+struct android_backend;
+
+struct android_head {
+	struct weston_head base;
+};
+
+struct android_output {
+	struct weston_output base;
+	struct android_backend *backend;
+	struct weston_mode mode;
+	struct wl_event_source *finish_frame_timer;
+	struct wl_event_source *tick_timer;
+	struct weston_renderbuffer *renderbuffer;
+};
+
+struct android_backend {
+	struct weston_backend base;
+	struct weston_compositor *compositor;
+	struct weston_seat seat;
+	bool has_seat;
+	struct android_head *head;
+	struct android_output *output;
+	ANativeWindow *window;
+	int width;
+	int height;
+	int refresh;
+	double pointer_x;
+	double pointer_y;
+};
+
+static struct android_backend *active_backend;
+static struct android_backend *active_backend_candidate;
+
+static const uint32_t android_formats[] = {
+	DRM_FORMAT_XBGR8888,
+	DRM_FORMAT_ABGR8888,
+};
+
+static inline struct android_output *
+to_android_output(struct weston_output *base)
+{
+	return container_of(base, struct android_output, base);
+}
+
+static void
+android_backend_destroy(struct weston_backend *base);
+
+static void
+android_output_destroy(struct weston_output *base);
+
+static int
+android_output_start_repaint_loop(struct weston_output *output)
+{
+	struct timespec ts;
+
+	weston_compositor_read_presentation_clock(output->compositor, &ts);
+	weston_output_finish_frame(output, &ts, WP_PRESENTATION_FEEDBACK_INVALID);
+
+	return 0;
+}
+
+static int
+android_finish_frame_handler(void *data)
+{
+	struct android_output *output = data;
+
+	weston_output_finish_frame_from_timer(&output->base);
+	return 1;
+}
+
+static int
+android_output_repaint(struct weston_output *output_base)
+{
+	struct android_output *output = to_android_output(output_base);
+	struct android_backend *backend = output->backend;
+	struct weston_compositor *ec = output_base->compositor;
+	pixman_region32_t damage;
+	int delay_msec;
+	bool presented = false;
+
+	assert(output);
+
+	pixman_region32_init(&damage);
+	weston_output_flush_damage_for_primary_plane(output_base, &damage);
+	ec->renderer->repaint_output(&output->base, &damage, output->renderbuffer);
+	pixman_region32_fini(&damage);
+
+	if (backend->window && output->renderbuffer) {
+		pixman_image_t *image =
+			ec->renderer->pixman->renderbuffer_get_image(output->renderbuffer);
+		if (image) {
+			int width = pixman_image_get_width(image);
+			int height = pixman_image_get_height(image);
+			int src_stride = pixman_image_get_stride(image);
+			const uint8_t *src = (const uint8_t *) pixman_image_get_data(image);
+			ANativeWindow_Buffer buffer;
+
+			if (ANativeWindow_lock(backend->window, &buffer, NULL) == 0) {
+				uint8_t *dst = (uint8_t *) buffer.bits;
+				int row_bytes = MIN(width * 4, MIN(buffer.stride * 4, src_stride));
+				int rows = MIN(height, buffer.height);
+				int y;
+
+				for (y = 0; y < rows; y++)
+					memcpy(dst + y * buffer.stride * 4,
+					       src + y * src_stride,
+					       row_bytes);
+				ANativeWindow_unlockAndPost(backend->window);
+				presented = true;
+			}
+		}
+	}
+
+	if (!presented)
+		weston_log("android backend: frame %dx%d could not be presented\n",
+			   output->mode.width, output->mode.height);
+
+	delay_msec = millihz_to_nsec(output->mode.refresh) / 1000000;
+	if (delay_msec <= 0)
+		delay_msec = 16;
+	wl_event_source_timer_update(output->finish_frame_timer, delay_msec);
+
+	return 0;
+}
+
+static int
+android_output_disable(struct weston_output *base)
+{
+	struct android_output *output = to_android_output(base);
+	struct weston_renderer *renderer;
+
+	assert(output);
+
+	if (!base->enabled)
+		return 0;
+
+	if (output->finish_frame_timer) {
+		wl_event_source_remove(output->finish_frame_timer);
+		output->finish_frame_timer = NULL;
+	}
+	if (output->tick_timer) {
+		wl_event_source_remove(output->tick_timer);
+		output->tick_timer = NULL;
+	}
+
+	renderer = base->compositor->renderer;
+	if (renderer && renderer->type == WESTON_RENDERER_PIXMAN) {
+		if (output->renderbuffer) {
+			weston_renderbuffer_unref(output->renderbuffer);
+			output->renderbuffer = NULL;
+		}
+		renderer->pixman->output_destroy(base);
+	}
+	return 0;
+}
+
+static void
+android_output_destroy(struct weston_output *base)
+{
+	struct android_output *output = to_android_output(base);
+	struct android_backend *backend = output->backend;
+
+	assert(output);
+	android_output_disable(&output->base);
+	weston_output_release(&output->base);
+	if (backend && backend->output == output)
+		backend->output = NULL;
+	free(output);
+}
+
+static int
+android_output_tick(void *data)
+{
+	struct android_output *output = data;
+
+	weston_output_schedule_repaint(&output->base);
+	wl_event_source_timer_update(output->tick_timer, 16);
+	return 1;
+}
+
+static int
+android_output_enable(struct weston_output *base)
+{
+	struct android_output *output = to_android_output(base);
+	struct android_backend *backend = output->backend;
+	const struct pixman_renderer_interface *pixman;
+	const struct pixman_renderer_output_options options = {
+		.use_shadow = true,
+		.fb_size = {
+			.width = base->current_mode->width,
+			.height = base->current_mode->height,
+		},
+		.format = pixel_format_get_info(android_formats[0]),
+	};
+	struct wl_event_loop *loop;
+	int ret;
+
+	assert(output);
+
+	loop = wl_display_get_event_loop(backend->compositor->wl_display);
+	output->finish_frame_timer =
+		wl_event_loop_add_timer(loop, android_finish_frame_handler, output);
+	if (!output->finish_frame_timer) {
+		weston_log("android backend: failed to add frame timer\n");
+		return -1;
+	}
+	output->tick_timer = wl_event_loop_add_timer(loop, android_output_tick, output);
+	if (!output->tick_timer) {
+		weston_log("android backend: failed to add tick timer\n");
+		wl_event_source_remove(output->finish_frame_timer);
+		output->finish_frame_timer = NULL;
+		return -1;
+	}
+	wl_event_source_timer_update(output->tick_timer, 16);
+
+	pixman = backend->compositor->renderer->pixman;
+	ret = pixman->output_create(base, &options);
+	if (ret < 0) {
+		weston_log("android backend: pixman output_create failed\n");
+		wl_event_source_remove(output->finish_frame_timer);
+		output->finish_frame_timer = NULL;
+		wl_event_source_remove(output->tick_timer);
+		output->tick_timer = NULL;
+		return -1;
+	}
+	output->renderbuffer =
+		pixman->create_image(base, options.format, options.fb_size.width,
+				     options.fb_size.height);
+	if (!output->renderbuffer) {
+		weston_log("android backend: pixman create_image failed\n");
+		pixman->output_destroy(base);
+		wl_event_source_remove(output->finish_frame_timer);
+		output->finish_frame_timer = NULL;
+		wl_event_source_remove(output->tick_timer);
+		output->tick_timer = NULL;
+		return -1;
+	}
+
+	if (backend->window) {
+		ANativeWindow_setBuffersGeometry(backend->window, options.fb_size.width,
+						 options.fb_size.height,
+						 WINDOW_FORMAT_RGBX_8888);
+	}
+
+	return 0;
+}
+
+static void
+android_backend_destroy(struct weston_backend *base)
+{
+	struct android_backend *b = container_of(base, struct android_backend, base);
+	struct weston_compositor *ec = b->compositor;
+
+	wl_list_remove(&b->base.link);
+
+	if (b->output) {
+		weston_output_destroy(&b->output->base);
+		b->output = NULL;
+	}
+	if (b->head) {
+		weston_head_release(&b->head->base);
+		free(b->head);
+		b->head = NULL;
+	}
+	if (b->has_seat) {
+		weston_seat_release(&b->seat);
+		b->has_seat = false;
+	}
+	if (active_backend == b)
+		active_backend = NULL;
+	if (active_backend_candidate == b)
+		active_backend_candidate = NULL;
+	if (b->window)
+		ANativeWindow_release(b->window);
+	(void) ec;
+	free(b);
+}
+
+int
+udroid_android_backend_init(struct weston_compositor *ec, ANativeWindow *window,
+			    int width, int height, int refresh)
+{
+	struct android_backend *b;
+	struct android_head *head;
+	int ret;
+
+	if (!ec || !window || width <= 0 || height <= 0)
+		return -1;
+	if (active_backend)
+		return -1;
+
+	b = zalloc(sizeof(*b));
+	if (!b)
+		return -1;
+	b->compositor = ec;
+	b->window = window;
+	b->width = width;
+	b->height = height;
+	b->refresh = refresh > 0 ? MIN(refresh, 1000000) : DEFAULT_OUTPUT_REPAINT_REFRESH;
+	active_backend_candidate = b;
+	ANativeWindow_acquire(window);
+	ANativeWindow_setBuffersGeometry(window, width, height, WINDOW_FORMAT_RGBX_8888);
+
+	wl_list_insert(&ec->backend_list, &b->base.link);
+	b->base.supported_presentation_clocks = WESTON_PRESENTATION_CLOCKS_SOFTWARE;
+	b->base.destroy = android_backend_destroy;
+
+	if (!ec->renderer) {
+		ret = weston_compositor_init_renderer(ec, WESTON_RENDERER_PIXMAN, NULL);
+		if (ret < 0) {
+			weston_log("android backend: failed to initialize pixman renderer\n");
+			goto err;
+		}
+		if (linux_explicit_synchronization_setup(ec) < 0)
+			weston_log("android backend: explicit sync setup failed\n");
+	}
+
+	weston_seat_init(&b->seat, ec, "default");
+	b->has_seat = true;
+	weston_seat_init_pointer(&b->seat);
+	if (weston_seat_init_keyboard(&b->seat, NULL) < 0) {
+		weston_log("android backend: failed to initialize keyboard\n");
+		goto err;
+	}
+	weston_seat_init_touch(&b->seat);
+	b->pointer_x = width / 2.0;
+	b->pointer_y = height / 2.0;
+
+	head = zalloc(sizeof(*head));
+	if (!head)
+		goto err;
+	weston_head_init(&head->base, "android");
+	head->base.backend = &b->base;
+	weston_head_set_connection_status(&head->base, true);
+	weston_head_set_monitor_strings(&head->base, "uDroid", "Android", NULL);
+	weston_head_set_physical_size(&head->base, width, height);
+	weston_head_set_supported_eotf_mask(&head->base, WESTON_EOTF_MODE_ALL_MASK);
+	weston_head_set_supported_colorimetry_mask(&head->base,
+						   WESTON_COLORIMETRY_MODE_ALL_MASK);
+	weston_compositor_add_head(ec, &head->base);
+	b->head = head;
+	return 0;
+
+err:
+	android_backend_destroy(&b->base);
+	return -1;
+}
+
+void
+udroid_android_backend_release_seat(void)
+{
+	struct android_backend *b = active_backend;
+
+	if (!b || !b->has_seat)
+		return;
+	weston_seat_release(&b->seat);
+	b->has_seat = false;
+}
+
+int
+udroid_android_backend_start_output(struct weston_compositor *ec)
+{
+	struct android_backend *b = active_backend_candidate;
+	struct android_output *output;
+
+	if (!ec || !b || b->output)
+		return -1;
+	output = zalloc(sizeof(*output));
+	if (!output)
+		return -1;
+	weston_output_init(&output->base, ec, "android");
+	output->base.backend = &b->base;
+	output->backend = b;
+	output->base.destroy = android_output_destroy;
+	output->base.disable = android_output_disable;
+	output->base.enable = android_output_enable;
+	output->base.attach_head = NULL;
+	output->base.repaint_only_on_capture = false;
+
+	weston_output_set_scale(&output->base, 1);
+	weston_output_set_transform(&output->base, WL_OUTPUT_TRANSFORM_NORMAL);
+
+	output->mode.flags = WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED;
+	output->mode.width = b->width;
+	output->mode.height = b->height;
+	output->mode.refresh = b->refresh;
+	wl_list_insert(&output->base.mode_list, &output->mode.link);
+	output->base.current_mode = &output->mode;
+	output->base.start_repaint_loop = android_output_start_repaint_loop;
+	output->base.repaint = android_output_repaint;
+	output->base.assign_planes = NULL;
+	output->base.set_backlight = NULL;
+	output->base.set_dpms = NULL;
+	output->base.switch_mode = NULL;
+
+	if (weston_output_attach_head(&output->base, &b->head->base) < 0) {
+		weston_log("android backend: failed to attach head\n");
+		weston_output_release(&output->base);
+		free(output);
+		return -1;
+	}
+	b->output = output;
+	active_backend = b;
+	if (weston_output_enable(&output->base) < 0) {
+		weston_log("android backend: failed to enable output\n");
+		active_backend = NULL;
+		b->output = NULL;
+		return -1;
+	}
+	return 0;
+}
+
+static struct timespec
+android_now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts;
+}
+
+void
+udroid_wayland_pointer_motion_absolute(double x, double y)
+{
+	struct android_backend *b = active_backend;
+	struct weston_coord_global pos;
+	struct timespec ts;
+
+	if (!b || !b->has_seat || !b->output)
+		return;
+	b->pointer_x = MIN(MAX(x, 0.0), (double) b->width);
+	b->pointer_y = MIN(MAX(y, 0.0), (double) b->height);
+	pos = weston_coord_global_from_output_point(b->pointer_x, b->pointer_y,
+						    &b->output->base);
+	ts = android_now();
+	notify_motion_absolute(&b->seat, &ts, pos);
+	notify_pointer_frame(&b->seat);
+}
+
+void
+udroid_wayland_pointer_motion_relative(double dx, double dy)
+{
+	struct android_backend *b = active_backend;
+
+	if (!b)
+		return;
+	udroid_wayland_pointer_motion_absolute(b->pointer_x + dx, b->pointer_y + dy);
+}
+
+void
+udroid_wayland_pointer_button(unsigned int button, bool pressed)
+{
+	struct android_backend *b = active_backend;
+	struct timespec ts;
+
+	if (!b || !b->has_seat)
+		return;
+	ts = android_now();
+	notify_button(&b->seat, &ts, (int32_t) button,
+		      pressed ? WL_POINTER_BUTTON_STATE_PRESSED
+			      : WL_POINTER_BUTTON_STATE_RELEASED);
+	notify_pointer_frame(&b->seat);
+}
+
+void
+udroid_wayland_key(unsigned int keycode, bool pressed)
+{
+	struct android_backend *b = active_backend;
+	struct timespec ts;
+
+	if (!b || !b->has_seat)
+		return;
+	ts = android_now();
+	notify_key(&b->seat, &ts, keycode,
+		   pressed ? WL_KEYBOARD_KEY_STATE_PRESSED
+			   : WL_KEYBOARD_KEY_STATE_RELEASED,
+		   STATE_UPDATE_AUTOMATIC);
+}

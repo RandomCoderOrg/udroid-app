@@ -47,6 +47,8 @@ import org.randomcoder.udroid.virgl.VirglHostSnapshot
 import org.randomcoder.udroid.virgl.VirglProotLaunchProfile
 import org.randomcoder.udroid.virgl.VenusGuestRuntimeInstaller
 import org.randomcoder.udroid.virgl.parseZinkRequirements
+import org.randomcoder.udroid.wayland.WaylandRuntimePaths
+import org.randomcoder.udroid.wayland.WaylandServerController
 import org.randomcoder.udroid.x11.X11RuntimePaths
 import org.randomcoder.udroid.x11.X11ServerController
 import java.io.BufferedReader
@@ -81,6 +83,8 @@ class RuntimeSupervisorService : Service() {
     private val launchingApplications = mutableSetOf<Pair<String, String>>()
     private val applicationExecutor = Executors.newCachedThreadPool()
     private val x11Controller by lazy { X11ServerController(this, app.journal) }
+    private val waylandController by lazy { WaylandServerController(this, app.journal) }
+    private val waylandProcess = AtomicReference<Process?>(null)
     private val audioConfigurationStore by lazy { AudioConfigurationStore(this) }
     private val desktopConfigurationStore by lazy { DesktopConfigurationStore(this) }
     private val audioController by lazy {
@@ -680,6 +684,163 @@ class RuntimeSupervisorService : Service() {
 
     fun updateX11CursorSurface(surface: android.view.Surface?) {
         x11Controller.updateCursorSurface(surface)
+    }
+
+    fun startWaylandSession(
+        rootfsName: String,
+        width: Int,
+        height: Int,
+        callback: (Result<File>) -> Unit,
+    ) {
+        val runtime = app.runtimeState.current()
+        if (runtime.phase != RuntimePhase.RUNNING ||
+            terminalTabs.mostRecent(rootfsName) { it.isRunning } == null
+        ) {
+            callback(Result.failure(IllegalStateException("Start $rootfsName before opening Wayland")))
+            return
+        }
+        val rootfs =
+            runCatching { app.rootfsRegistry.directoryFor(rootfsName) }.getOrElse {
+                callback(Result.failure(it))
+                return
+            }
+        val bootId =
+            runtime.bootId ?: run {
+                callback(Result.failure(IllegalStateException("Linux runtime has no boot identifier")))
+                return
+            }
+        stopWaylandGuestProcess()
+        try {
+            waylandController.start(rootfs, bootId, width, height)
+        } catch (error: Throwable) {
+            callback(Result.failure(error))
+            return
+        }
+        waylandController.whenReady { directory ->
+            mainHandler.post {
+                if (directory == null) {
+                    callback(
+                        Result.failure(
+                            IllegalStateException(
+                                waylandController.failureDetail ?: "Embedded Weston failed to start",
+                            ),
+                        ),
+                    )
+                } else {
+                    launchWaylandTestClient(rootfs, directory)
+                    callback(Result.success(directory))
+                }
+            }
+        }
+    }
+
+    fun updateWaylandSurface(
+        surface: android.view.Surface?,
+        width: Int,
+        height: Int,
+    ) {
+        waylandController.updateSurface(surface, width, height)
+    }
+
+    fun waylandPointerMotion(dx: Double, dy: Double) {
+        waylandController.pointerMotion(dx, dy)
+    }
+
+    fun waylandPointerButton(button: Int, pressed: Boolean) {
+        waylandController.pointerButton(button, pressed)
+    }
+
+    fun waylandKey(keycode: Int, pressed: Boolean) {
+        waylandController.key(keycode, pressed)
+    }
+
+    fun stopWaylandSession() {
+        stopWaylandGuestProcess()
+        waylandController.stop(app.runtimeState.current().bootId)
+    }
+
+    private fun stopWaylandGuestProcess() {
+        waylandProcess.getAndSet(null)?.let { process ->
+            runCatching { process.destroy() }
+            if (process.isAlive) runCatching { process.destroyForcibly() }
+        }
+    }
+
+    private fun launchWaylandTestClient(
+        rootfs: File,
+        runtimeDirectory: File,
+    ) {
+        applicationExecutor.execute {
+            val launch =
+                runCatching {
+                    ProotWaylandTestLaunchBuilder.create(
+                        context = this,
+                        runtime = ProotRuntimeInstaller.install(this),
+                        rootfs = rootfs,
+                        waylandRuntimeDirectory = runtimeDirectory,
+                        audioEndpoint = audioController.endpoint(),
+                    )
+                }.getOrElse { error ->
+                    app.journal.append(
+                        component = "wayland",
+                        severity = "warning",
+                        event = "client_launch_failed",
+                        message = error.message ?: "Could not prepare weston-simple-shm",
+                        bootId = app.runtimeState.current().bootId,
+                        fields = mapOf("rootfs" to rootfs.name),
+                    )
+                    return@execute
+                }
+            runCatching {
+                app.journal.appendCommand(
+                    component = "wayland",
+                    command = launch.command,
+                    bootId = app.runtimeState.current().bootId,
+                    fields = mapOf("rootfs" to rootfs.name),
+                )
+                val process =
+                    ProcessBuilder(launch.command)
+                        .directory(launch.workingDirectory)
+                        .redirectErrorStream(true)
+                        .apply {
+                            environment().clear()
+                            environment().putAll(launch.environment)
+                        }.start()
+                waylandProcess.getAndSet(process)?.let { old -> runCatching { old.destroyForcibly() } }
+                app.journal.append(
+                    component = "wayland",
+                    severity = "info",
+                    event = "client_launched",
+                    message = "Launched weston-simple-shm on the embedded Wayland display",
+                    bootId = app.runtimeState.current().bootId,
+                    fields = mapOf("rootfs" to rootfs.name),
+                )
+                applicationExecutor.execute {
+                    runCatching {
+                        process.inputStream.bufferedReader().useLines { lines ->
+                            lines.take(MAX_APP_OUTPUT_LINES).forEach { line ->
+                                app.journal.append(
+                                    component = "wayland",
+                                    severity = "debug",
+                                    event = "client_output",
+                                    message = line.take(MAX_APP_OUTPUT_CHARS),
+                                    bootId = app.runtimeState.current().bootId,
+                                )
+                            }
+                        }
+                    }
+                }
+            }.onFailure { error ->
+                app.journal.append(
+                    component = "wayland",
+                    severity = "error",
+                    event = "client_launch_failed",
+                    message = error.message ?: "Could not start weston-simple-shm",
+                    bootId = app.runtimeState.current().bootId,
+                    fields = mapOf("rootfs" to rootfs.name),
+                )
+            }
+        }
     }
 
     fun startDesktop(
@@ -1926,6 +2087,7 @@ class RuntimeSupervisorService : Service() {
         stopApplicationProcesses()
         closeVirglHost()
         x11Controller.stop(beforeExit.bootId)
+        stopWaylandSession()
         audioController.stop(beforeExit.bootId)
         publishState(next)
         app.journal.append(
@@ -1950,6 +2112,7 @@ class RuntimeSupervisorService : Service() {
         stopApplicationProcesses()
         closeVirglHost()
         x11Controller.stop(current.bootId)
+        stopWaylandSession()
         audioController.stop(current.bootId)
         val stopping =
             app.runtimeState.update {

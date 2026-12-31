@@ -110,6 +110,9 @@ for abi in "${ABIS[@]}"; do
     "$TOOLCHAIN/llvm-strip" --strip-unneeded "$JNI_STAGE/$abi/libudroid_ahb_presenter.so"
 done
 
+echo "==> Building embedded Weston Wayland compositor"
+bash "$ROOT/tools/build-wayland-assets.sh" "${ABIS[@]}"
+
 echo "==> Preparing Termux:X11 native source"
 bash "$ROOT/tools/prepare-termux-x11-source.sh"
 
