@@ -300,7 +300,11 @@ directly (8 MiB cap per clipboard transfer).
     Wayland clipboard selection and synthesizes `Ctrl+V` (evdev Ctrl+V) to the
     focused client. Wayland text-input v3 has no binary commit event, so this
     paste emulation lets clipboard-aware editors (e.g. Zim/GTK text views)
-    insert the image/GIF inline.
+    insert the image/GIF inline. Non-PNG IME images (GIF/WebP/JPEG) are also
+    decoded with Android `BitmapFactory` and saved as `ime.png` so Chromium/
+    Electron clients such as Obsidian, which request `image/png` from the
+    clipboard, can paste them; the clipboard path delivers the first frame as
+    a static PNG.
 - v1 support: `preedit_styling`, `preedit_cursor` (byte index),
   `preedit_string`, `commit_string`, `delete_surrounding_text`, `keysym`
   (Return for action). `weston-editor` validates the v1 path.
@@ -454,6 +458,16 @@ directly (8 MiB cap per clipboard transfer).
   thread remained idle in `epoll_wait`. Before the asynchronous send fix, the
   compositor thread was observed blocked in `pipe_write` on its clipboard
   cache pipe, freezing Zim, Gboard commits, and all new Wayland clients.
+- Debian Trixie ARM64 rootfs + official `Obsidian-1.16.2-arm64.AppImage`
+  (extracted, Electron/Wayland with `--no-sandbox --disable-gpu
+  --disable-dev-shm-usage --password-store=basic --force-device-scale-factor=1.0`,
+  software rendering) runs fullscreen in the embedded compositor with a
+  preconfigured vault. Typing via Gboard/evdev keys, pasting an
+  `image/png` selection (from `wl-copy --type image/png`), and inserting a
+  Gboard GIF after the PNG fallback all created inline images under
+  `Vault/Pasted image *.png` and updated `Welcome.md`. Chromium requests
+  `image/png` from the Wayland clipboard, so raw `image/gif` clipboard offers
+  alone were ignored by Obsidian until the IME bridge transcoded to PNG.
 
 **Known limitations**
 

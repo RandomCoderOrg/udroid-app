@@ -2,6 +2,8 @@ package org.randomcoder.udroid.wayland;
 
 import android.content.ClipDescription;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.PixelFormat;
 import android.net.Uri;
 import android.os.Build;
@@ -1115,11 +1117,44 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
                                     destination.delete();
                                     return;
                                 }
+                                File readyFile = destination;
+                                String readyMime = mime;
+                                if (!"image/png".equalsIgnoreCase(mime)) {
+                                    Bitmap bitmap =
+                                            BitmapFactory.decodeFile(
+                                                    destination.getAbsolutePath());
+                                    if (bitmap != null) {
+                                        File png = new File(directory, "ime.png");
+                                        boolean saved = false;
+                                        try (FileOutputStream out =
+                                                new FileOutputStream(png)) {
+                                            saved =
+                                                    bitmap.compress(
+                                                            Bitmap.CompressFormat.PNG,
+                                                            100,
+                                                            out);
+                                        } catch (Exception ignored) {
+                                            // Keep the original file as fallback.
+                                        } finally {
+                                            bitmap.recycle();
+                                        }
+                                        if (saved) {
+                                            readyFile = png;
+                                            readyMime = "image/png";
+                                            destination.delete();
+                                        } else {
+                                            png.delete();
+                                        }
+                                    }
+                                }
+                                final File finalFile = readyFile;
+                                final String finalMime = readyMime;
                                 post(
                                         () -> {
                                             if (listener != null) {
                                                 listener.onWaylandImeContent(
-                                                        destination.getAbsolutePath(), mime);
+                                                        finalFile.getAbsolutePath(),
+                                                        finalMime);
                                             }
                                         });
                             } catch (Exception error) {
