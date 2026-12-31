@@ -9,6 +9,7 @@
 #include "config.h"
 
 #include <assert.h>
+#include <android/log.h>
 #include <android/native_window.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -46,6 +47,7 @@ struct android_output {
 	struct wl_event_source *finish_frame_timer;
 	struct wl_event_source *tick_timer;
 	struct weston_renderbuffer *renderbuffer;
+	bool present_failed_logged;
 };
 
 struct android_backend {
@@ -82,6 +84,9 @@ android_backend_destroy(struct weston_backend *base);
 
 static void
 android_output_destroy(struct weston_output *base);
+
+static int
+android_output_switch_mode(struct weston_output *base, struct weston_mode *target);
 
 static int
 android_output_start_repaint_loop(struct weston_output *output)
@@ -129,8 +134,10 @@ android_output_repaint(struct weston_output *output_base)
 			int src_stride = pixman_image_get_stride(image);
 			const uint8_t *src = (const uint8_t *) pixman_image_get_data(image);
 			ANativeWindow_Buffer buffer;
+			int lock = ANativeWindow_lock(backend->window, &buffer, NULL);
 
-			if (ANativeWindow_lock(backend->window, &buffer, NULL) == 0) {
+			if (lock == 0) {
+				output->present_failed_logged = false;
 				uint8_t *dst = (uint8_t *) buffer.bits;
 				int row_bytes = MIN(width * 4, MIN(buffer.stride * 4, src_stride));
 				int rows = MIN(height, buffer.height);
@@ -142,11 +149,16 @@ android_output_repaint(struct weston_output *output_base)
 					       row_bytes);
 				ANativeWindow_unlockAndPost(backend->window);
 				presented = true;
+			} else if (!output->present_failed_logged) {
+				output->present_failed_logged = true;
+				__android_log_print(ANDROID_LOG_WARN, "uDroid-Wayland",
+						    "ANativeWindow_lock failed: %d for %dx%d", lock,
+						    width, height);
 			}
 		}
 	}
 
-	if (!presented)
+	if (!presented && backend->window && !output->present_failed_logged)
 		weston_log("android backend: frame %dx%d could not be presented\n",
 			   output->mode.width, output->mode.height);
 
@@ -368,7 +380,9 @@ udroid_android_backend_init(struct weston_compositor *ec, ANativeWindow *window,
 	head->base.backend = &b->base;
 	weston_head_set_connection_status(&head->base, true);
 	weston_head_set_monitor_strings(&head->base, "uDroid", "Android", NULL);
-	weston_head_set_physical_size(&head->base, width, height);
+	/* Virtual output: leave physical size unknown so toolkits use their
+	 * standard 96-DPI fallback rather than interpreting pixels as mm. */
+	weston_head_set_physical_size(&head->base, 0, 0);
 	weston_head_set_supported_eotf_mask(&head->base, WESTON_EOTF_MODE_ALL_MASK);
 	weston_head_set_supported_colorimetry_mask(&head->base,
 						   WESTON_COLORIMETRY_MODE_ALL_MASK);
@@ -390,6 +404,56 @@ udroid_android_backend_release_seat(void)
 		return;
 	weston_seat_release(&b->seat);
 	b->has_seat = false;
+}
+
+struct weston_seat *
+udroid_android_backend_get_seat(void)
+{
+	struct android_backend *b = active_backend;
+
+	return b ? &b->seat : NULL;
+}
+
+void
+udroid_android_backend_update_surface(ANativeWindow *window, int width, int height)
+{
+	struct android_backend *b = active_backend;
+	struct weston_mode mode;
+
+	if (!b) {
+		if (window)
+			ANativeWindow_release(window);
+		return;
+	}
+	__android_log_print(ANDROID_LOG_DEBUG, "uDroid-Wayland",
+			    "update_surface window=%p size=%dx%d", (void *) window,
+			    width, height);
+
+	if (b->window != window) {
+		if (b->window)
+			ANativeWindow_release(b->window);
+		b->window = window;
+	}
+
+	if (b->window) {
+		ANativeWindow_setBuffersGeometry(b->window, width, height,
+						 WINDOW_FORMAT_RGBX_8888);
+	}
+	if (!b->output || width <= 0 || height <= 0)
+		return;
+	if (b->output->base.current_mode &&
+	    b->output->base.current_mode->width == width &&
+	    b->output->base.current_mode->height == height)
+		return;
+
+	memset(&mode, 0, sizeof(mode));
+	mode.width = width;
+	mode.height = height;
+	mode.refresh = b->refresh;
+	mode.flags = WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED;
+	if (weston_output_mode_set_native(&b->output->base, &mode, 1) < 0)
+		weston_log("android backend: failed to resize output to %dx%d\n",
+			   width, height);
 }
 
 int
@@ -426,7 +490,7 @@ udroid_android_backend_start_output(struct weston_compositor *ec)
 	output->base.assign_planes = NULL;
 	output->base.set_backlight = NULL;
 	output->base.set_dpms = NULL;
-	output->base.switch_mode = NULL;
+	output->base.switch_mode = android_output_switch_mode;
 
 	if (weston_output_attach_head(&output->base, &b->head->base) < 0) {
 		weston_log("android backend: failed to attach head\n");
@@ -442,6 +506,65 @@ udroid_android_backend_start_output(struct weston_compositor *ec)
 		b->output = NULL;
 		return -1;
 	}
+	return 0;
+}
+
+static int
+android_output_switch_mode(struct weston_output *base, struct weston_mode *target)
+{
+	struct android_output *output = to_android_output(base);
+	struct android_backend *backend = output->backend;
+	const struct pixman_renderer_interface *pixman;
+	struct pixman_renderer_output_options options;
+	struct weston_size fb_size;
+	int width;
+	int height;
+
+	if (!output || !target || target->width <= 0 || target->height <= 0)
+		return -1;
+
+	width = target->width;
+	height = target->height;
+	if (output->mode.width == width && output->mode.height == height &&
+	    (target->refresh == 0 || output->mode.refresh == target->refresh))
+		return 0;
+
+	output->mode.width = width;
+	output->mode.height = height;
+	if (target->refresh > 0)
+		output->mode.refresh = target->refresh;
+	output->mode.flags = WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED;
+	base->current_mode = &output->mode;
+	backend->width = width;
+	backend->height = height;
+
+	if (output->renderbuffer) {
+		weston_renderbuffer_unref(output->renderbuffer);
+		output->renderbuffer = NULL;
+	}
+
+	if (backend->window) {
+		ANativeWindow_setBuffersGeometry(backend->window, width, height,
+						 WINDOW_FORMAT_RGBX_8888);
+	}
+
+	fb_size.width = width;
+	fb_size.height = height;
+	weston_renderer_resize_output(base, &fb_size, NULL);
+
+	pixman = backend->compositor->renderer->pixman;
+	memset(&options, 0, sizeof(options));
+	options.use_shadow = true;
+	options.fb_size = fb_size;
+	options.format = pixel_format_get_info(android_formats[0]);
+	output->renderbuffer =
+		pixman->create_image(base, options.format, width, height);
+	if (!output->renderbuffer) {
+		weston_log("android backend: failed to recreate renderbuffer\n");
+		return -1;
+	}
+
+	weston_output_schedule_repaint(base);
 	return 0;
 }
 
@@ -510,4 +633,29 @@ udroid_wayland_key(unsigned int keycode, bool pressed)
 		   pressed ? WL_KEYBOARD_KEY_STATE_PRESSED
 			   : WL_KEYBOARD_KEY_STATE_RELEASED,
 		   STATE_UPDATE_AUTOMATIC);
+}
+void
+udroid_wayland_pointer_axis(double dx, double dy)
+{
+	struct android_backend *b = active_backend;
+	struct weston_pointer_axis_event event;
+	struct timespec ts;
+
+	if (!b || !b->has_seat || !b->output)
+		return;
+	ts = android_now();
+	notify_axis_source(&b->seat, WL_POINTER_AXIS_SOURCE_FINGER);
+	if (dx != 0.0) {
+		memset(&event, 0, sizeof(event));
+		event.axis = WL_POINTER_AXIS_HORIZONTAL_SCROLL;
+		event.value = dx;
+		notify_axis(&b->seat, &ts, &event);
+	}
+	if (dy != 0.0) {
+		memset(&event, 0, sizeof(event));
+		event.axis = WL_POINTER_AXIS_VERTICAL_SCROLL;
+		event.value = dy;
+		notify_axis(&b->seat, &ts, &event);
+	}
+	notify_pointer_frame(&b->seat);
 }

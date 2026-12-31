@@ -28,6 +28,10 @@ class WaylandServerController(
                         recordStatus(message.data)
                         true
                     }
+                    WaylandServerProtocol.MESSAGE_EVENT -> {
+                        recordEvent(message.data)
+                        true
+                    }
                     else -> false
                 }
             },
@@ -43,6 +47,7 @@ class WaylandServerController(
     private val readyCallbacks = mutableListOf<(File?) -> Unit>()
     var failureDetail: String? = null
         private set
+    var eventListener: WaylandEventListener? = null
     private var stoppingForBootId: String? = null
 
     private val connection =
@@ -113,6 +118,114 @@ class WaylandServerController(
         return runtimeDirectory
     }
 
+
+    fun pointerMotionAbsolute(x: Double, y: Double) {
+        val target = server ?: return
+        runCatching {
+            target.send(
+                Message.obtain(null, WaylandServerProtocol.MESSAGE_POINTER_MOTION_ABSOLUTE).apply {
+                    arg1 = WaylandServerProtocol.VERSION
+                    data =
+                        Bundle().apply {
+                            putDouble(WaylandServerProtocol.KEY_X, x)
+                            putDouble(WaylandServerProtocol.KEY_Y, y)
+                        }
+                },
+            )
+        }
+    }
+
+    fun pointerAxis(dx: Double, dy: Double) {
+        val target = server ?: return
+        runCatching {
+            target.send(
+                Message.obtain(null, WaylandServerProtocol.MESSAGE_POINTER_AXIS).apply {
+                    arg1 = WaylandServerProtocol.VERSION
+                    data =
+                        Bundle().apply {
+                            putDouble(WaylandServerProtocol.KEY_AXIS_X, dx)
+                            putDouble(WaylandServerProtocol.KEY_AXIS_Y, dy)
+                        }
+                },
+            )
+        }
+    }
+
+    fun textCommit(text: String) {
+        val target = server ?: return
+        runCatching {
+            target.send(
+                Message.obtain(null, WaylandServerProtocol.MESSAGE_TEXT_COMMIT).apply {
+                    arg1 = WaylandServerProtocol.VERSION
+                    data =
+                        Bundle().apply {
+                            putString(WaylandServerProtocol.KEY_TEXT, text)
+                        }
+                },
+            )
+        }
+    }
+
+    fun textPreedit(text: String) {
+        val target = server ?: return
+        runCatching {
+            target.send(
+                Message.obtain(null, WaylandServerProtocol.MESSAGE_TEXT_PREEDIT).apply {
+                    arg1 = WaylandServerProtocol.VERSION
+                    data =
+                        Bundle().apply {
+                            putString(WaylandServerProtocol.KEY_TEXT, text)
+                        }
+                },
+            )
+        }
+    }
+
+    fun textDelete(beforeLength: Int, afterLength: Int) {
+        val target = server ?: return
+        runCatching {
+            target.send(
+                Message.obtain(null, WaylandServerProtocol.MESSAGE_TEXT_DELETE).apply {
+                    arg1 = WaylandServerProtocol.VERSION
+                    data =
+                        Bundle().apply {
+                            putInt(WaylandServerProtocol.KEY_BEFORE_LENGTH, beforeLength)
+                            putInt(WaylandServerProtocol.KEY_AFTER_LENGTH, afterLength)
+                        }
+                },
+            )
+        }
+    }
+
+    fun textAction(action: Int) {
+        val target = server ?: return
+        runCatching {
+            target.send(
+                Message.obtain(null, WaylandServerProtocol.MESSAGE_TEXT_ACTION).apply {
+                    arg1 = WaylandServerProtocol.VERSION
+                    data =
+                        Bundle().apply {
+                            putInt(WaylandServerProtocol.KEY_ACTION, action)
+                        }
+                },
+            )
+        }
+    }
+
+    fun setClipboardText(text: String) {
+        val target = server ?: return
+        runCatching {
+            target.send(
+                Message.obtain(null, WaylandServerProtocol.MESSAGE_CLIPBOARD_SET).apply {
+                    arg1 = WaylandServerProtocol.VERSION
+                    data =
+                        Bundle().apply {
+                            putString(WaylandServerProtocol.KEY_TEXT, text)
+                        }
+                },
+            )
+        }
+    }
 
     fun pointerMotion(dx: Double, dy: Double) {
         val target = server ?: return
@@ -265,6 +378,32 @@ class WaylandServerController(
                 },
             )
         }.onFailure { fail("Could not update Wayland surface", error = it) }
+    }
+
+    private fun recordEvent(data: Bundle) {
+        val listener = eventListener ?: return
+        when (data.getString(WaylandServerProtocol.KEY_EVENT_TYPE)) {
+            WaylandServerProtocol.EVENT_TEXT_INPUT_STATE -> {
+                listener.onTextInputState(
+                    enabled = data.getBoolean(WaylandServerProtocol.KEY_ENABLED, false),
+                    contentHint = data.getInt(WaylandServerProtocol.KEY_CONTENT_HINT, 0),
+                    contentPurpose = data.getInt(WaylandServerProtocol.KEY_CONTENT_PURPOSE, 0),
+                    surroundingText =
+                        data.getString(WaylandServerProtocol.KEY_SURROUNDING_TEXT).orEmpty(),
+                    cursor = data.getInt(WaylandServerProtocol.KEY_CURSOR, 0),
+                    anchor = data.getInt(WaylandServerProtocol.KEY_ANCHOR, 0),
+                    cursorX = data.getInt(WaylandServerProtocol.KEY_CURSOR_X, 0),
+                    cursorY = data.getInt(WaylandServerProtocol.KEY_CURSOR_Y, 0),
+                    cursorWidth = data.getInt(WaylandServerProtocol.KEY_CURSOR_WIDTH, 0),
+                    cursorHeight = data.getInt(WaylandServerProtocol.KEY_CURSOR_HEIGHT, 0),
+                )
+            }
+            WaylandServerProtocol.EVENT_CLIPBOARD_TEXT -> {
+                listener.onGuestClipboardText(
+                    data.getString(WaylandServerProtocol.KEY_TEXT).orEmpty(),
+                )
+            }
+        }
     }
 
     private fun recordStatus(data: Bundle) {

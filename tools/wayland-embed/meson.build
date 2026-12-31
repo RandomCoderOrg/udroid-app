@@ -3,6 +3,9 @@ udroid_wayland = shared_library(
 	[
 		'udroid_wayland.c',
 		'android.c',
+		'clipboard.c',
+		'text_input.c',
+		'text-input-unstable-v3-protocol.c',
 		'../kiosk-shell/kiosk-shell.c',
 		'../kiosk-shell/kiosk-shell-grab.c',
 		input_method_unstable_v1_server_protocol_h,

@@ -27,6 +27,45 @@ class WaylandServerService : Service() {
     private var statusClient: Messenger? = null
     private var bootId: String? = null
 
+    private val platformListener =
+        object : WaylandNativeBridge.PlatformListener {
+            override fun onGuestClipboardText(text: String) {
+                mainHandler.post {
+                    sendEvent(WaylandServerProtocol.EVENT_CLIPBOARD_TEXT) {
+                        putString(WaylandServerProtocol.KEY_TEXT, text)
+                    }
+                }
+            }
+
+            override fun onTextInputState(
+                enabled: Boolean,
+                contentHint: Int,
+                contentPurpose: Int,
+                surroundingText: String,
+                cursor: Int,
+                anchor: Int,
+                cursorX: Int,
+                cursorY: Int,
+                cursorWidth: Int,
+                cursorHeight: Int,
+            ) {
+                mainHandler.post {
+                    sendEvent(WaylandServerProtocol.EVENT_TEXT_INPUT_STATE) {
+                        putBoolean(WaylandServerProtocol.KEY_ENABLED, enabled)
+                        putInt(WaylandServerProtocol.KEY_CONTENT_HINT, contentHint)
+                        putInt(WaylandServerProtocol.KEY_CONTENT_PURPOSE, contentPurpose)
+                        putString(WaylandServerProtocol.KEY_SURROUNDING_TEXT, surroundingText)
+                        putInt(WaylandServerProtocol.KEY_CURSOR, cursor)
+                        putInt(WaylandServerProtocol.KEY_ANCHOR, anchor)
+                        putInt(WaylandServerProtocol.KEY_CURSOR_X, cursorX)
+                        putInt(WaylandServerProtocol.KEY_CURSOR_Y, cursorY)
+                        putInt(WaylandServerProtocol.KEY_CURSOR_WIDTH, cursorWidth)
+                        putInt(WaylandServerProtocol.KEY_CURSOR_HEIGHT, cursorHeight)
+                    }
+                }
+            }
+        }
+
     private val messenger by lazy {
         Messenger(
             Handler(Looper.getMainLooper()) { message ->
@@ -36,13 +75,30 @@ class WaylandServerService : Service() {
                     WaylandServerProtocol.MESSAGE_SURFACE -> handleSurface(message)
                     WaylandServerProtocol.MESSAGE_GEOMETRY -> handleGeometry(message)
                     WaylandServerProtocol.MESSAGE_POINTER_MOTION -> handlePointerMotion(message)
+                    WaylandServerProtocol.MESSAGE_POINTER_MOTION_ABSOLUTE ->
+                        handlePointerMotionAbsolute(message)
+                    WaylandServerProtocol.MESSAGE_POINTER_AXIS -> handlePointerAxis(message)
                     WaylandServerProtocol.MESSAGE_POINTER_BUTTON -> handlePointerButton(message)
                     WaylandServerProtocol.MESSAGE_KEY -> handleKey(message)
+                    WaylandServerProtocol.MESSAGE_TEXT_COMMIT -> handleTextCommand(message) { text ->
+                        WaylandNativeBridge.nativeTextInputCommit(text)
+                    }
+                    WaylandServerProtocol.MESSAGE_TEXT_PREEDIT -> handleTextCommand(message) { text ->
+                        WaylandNativeBridge.nativeTextInputPreedit(text)
+                    }
+                    WaylandServerProtocol.MESSAGE_TEXT_DELETE -> handleTextDelete(message)
+                    WaylandServerProtocol.MESSAGE_TEXT_ACTION -> handleTextAction(message)
+                    WaylandServerProtocol.MESSAGE_CLIPBOARD_SET -> handleClipboardSet(message)
                     else -> return@Handler false
                 }
                 true
             },
         )
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        WaylandNativeBridge.setPlatformListener(platformListener)
     }
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder
@@ -54,6 +110,7 @@ class WaylandServerService : Service() {
 
     override fun onDestroy() {
         stopNativeLocked(notifyState = false)
+        WaylandNativeBridge.setPlatformListener(null)
         super.onDestroy()
     }
 
@@ -176,23 +233,37 @@ class WaylandServerService : Service() {
 
     private fun startNativeIfReady() {
         val config = startConfig ?: return
-        val currentSurface = surface ?: run {
-            stopNativeLocked(notifyState = false)
-            return
-        }
-        if (!currentSurface.isValid) return
         val width = surfaceWidth
         val height = surfaceHeight
-        if (width <= 0 || height <= 0) return
-        if (
-            nativeStarted.get() &&
-                activeSurface === currentSurface &&
-                activeWidth == width &&
-                activeHeight == height
-        ) {
+        if (nativeStarted.get()) {
+            val current = surface?.takeIf { it.isValid }
+            if (current == null) {
+                WaylandNativeBridge.nativeUpdateSurface(null, 0, 0)
+                activeSurface = null
+                activeWidth = 0
+                activeHeight = 0
+                return
+            }
+            if (width <= 0 || height <= 0) return
+            if (
+                activeSurface === current &&
+                    activeWidth == width &&
+                    activeHeight == height
+            ) {
+                return
+            }
+            val updated = WaylandNativeBridge.nativeUpdateSurface(current, width, height)
+            if (!updated) {
+                error("libudroid_wayland rejected the display resize")
+            }
+            activeSurface = current
+            activeWidth = width
+            activeHeight = height
             return
         }
-        stopNativeLocked(notifyState = false)
+        val currentSurface = surface ?: return
+        if (!currentSurface.isValid) return
+        if (width <= 0 || height <= 0) return
         WaylandNativeBridge.ensureLoaded(this)
         val started =
             WaylandNativeBridge.nativeStart(
@@ -272,6 +343,46 @@ class WaylandServerService : Service() {
         WaylandNativeBridge.nativePointerMotionRelative(dx, dy)
     }
 
+    private fun handlePointerMotionAbsolute(message: Message) {
+        if (!nativeStarted.get()) return
+        val x = message.data.getDouble(WaylandServerProtocol.KEY_X, 0.0)
+        val y = message.data.getDouble(WaylandServerProtocol.KEY_Y, 0.0)
+        WaylandNativeBridge.nativePointerMotionAbsolute(x, y)
+    }
+
+    private fun handlePointerAxis(message: Message) {
+        if (!nativeStarted.get()) return
+        val dx = message.data.getDouble(WaylandServerProtocol.KEY_AXIS_X, 0.0)
+        val dy = message.data.getDouble(WaylandServerProtocol.KEY_AXIS_Y, 0.0)
+        WaylandNativeBridge.nativePointerAxis(dx, dy)
+    }
+
+    private fun handleTextCommand(message: Message, action: (String) -> Unit) {
+        if (!nativeStarted.get()) return
+        action(message.data.getString(WaylandServerProtocol.KEY_TEXT).orEmpty())
+    }
+
+    private fun handleTextDelete(message: Message) {
+        if (!nativeStarted.get()) return
+        val before =
+            message.data.getInt(WaylandServerProtocol.KEY_BEFORE_LENGTH, 0)
+        val after =
+            message.data.getInt(WaylandServerProtocol.KEY_AFTER_LENGTH, 0)
+        WaylandNativeBridge.nativeTextInputDelete(before, after)
+    }
+
+    private fun handleTextAction(message: Message) {
+        if (!nativeStarted.get()) return
+        val action = message.data.getInt(WaylandServerProtocol.KEY_ACTION, 0)
+        WaylandNativeBridge.nativeTextInputAction(action)
+    }
+
+    private fun handleClipboardSet(message: Message) {
+        if (!nativeStarted.get()) return
+        val text = message.data.getString(WaylandServerProtocol.KEY_TEXT).orEmpty()
+        WaylandNativeBridge.nativeSetClipboardText(text)
+    }
+
     private fun handlePointerButton(message: Message) {
         if (!nativeStarted.get()) return
         val button = message.data.getInt(WaylandServerProtocol.KEY_BUTTON, 272)
@@ -284,6 +395,25 @@ class WaylandServerService : Service() {
         val keycode = message.data.getInt(WaylandServerProtocol.KEY_KEYCODE, 0)
         val pressed = message.data.getBoolean(WaylandServerProtocol.KEY_PRESSED, false)
         WaylandNativeBridge.nativeKey(keycode, pressed)
+    }
+
+    private fun sendEvent(
+        eventType: String,
+        populate: Bundle.() -> Unit = {},
+    ) {
+        val client = statusClient ?: return
+        val bundle =
+            Bundle().apply {
+                putString(WaylandServerProtocol.KEY_EVENT_TYPE, eventType)
+                populate()
+            }
+        val response =
+            Message.obtain(null, WaylandServerProtocol.MESSAGE_EVENT).apply {
+                arg1 = WaylandServerProtocol.VERSION
+                data = bundle
+            }
+        runCatching { client.send(response) }
+            .onFailure { Log.w(TAG, "Could not send Wayland event", it) }
     }
 
     private fun reply(

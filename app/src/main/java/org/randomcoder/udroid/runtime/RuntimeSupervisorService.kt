@@ -47,6 +47,7 @@ import org.randomcoder.udroid.virgl.VirglHostSnapshot
 import org.randomcoder.udroid.virgl.VirglProotLaunchProfile
 import org.randomcoder.udroid.virgl.VenusGuestRuntimeInstaller
 import org.randomcoder.udroid.virgl.parseZinkRequirements
+import org.randomcoder.udroid.wayland.WaylandEventListener
 import org.randomcoder.udroid.wayland.WaylandRuntimePaths
 import org.randomcoder.udroid.wayland.WaylandServerController
 import org.randomcoder.udroid.x11.X11RuntimePaths
@@ -734,6 +735,10 @@ class RuntimeSupervisorService : Service() {
         }
     }
 
+    fun setWaylandEventListener(listener: WaylandEventListener?) {
+        waylandController.eventListener = listener
+    }
+
     fun updateWaylandSurface(
         surface: android.view.Surface?,
         width: Int,
@@ -744,6 +749,34 @@ class RuntimeSupervisorService : Service() {
 
     fun waylandPointerMotion(dx: Double, dy: Double) {
         waylandController.pointerMotion(dx, dy)
+    }
+
+    fun waylandPointerMotionAbsolute(x: Double, y: Double) {
+        waylandController.pointerMotionAbsolute(x, y)
+    }
+
+    fun waylandPointerAxis(dx: Double, dy: Double) {
+        waylandController.pointerAxis(dx, dy)
+    }
+
+    fun waylandTextCommit(text: String) {
+        waylandController.textCommit(text)
+    }
+
+    fun waylandTextPreedit(text: String) {
+        waylandController.textPreedit(text)
+    }
+
+    fun waylandTextDelete(beforeLength: Int, afterLength: Int) {
+        waylandController.textDelete(beforeLength, afterLength)
+    }
+
+    fun waylandTextAction(action: Int) {
+        waylandController.textAction(action)
+    }
+
+    fun waylandSetClipboardText(text: String) {
+        waylandController.setClipboardText(text)
     }
 
     fun waylandPointerButton(button: Int, pressed: Boolean) {

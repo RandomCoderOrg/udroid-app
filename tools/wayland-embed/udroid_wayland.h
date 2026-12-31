@@ -2,6 +2,7 @@
 #define UDROID_WAYLAND_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <android/native_window.h>
 
 #ifdef __cplusplus
@@ -9,15 +10,25 @@ extern "C" {
 #endif
 
 struct weston_compositor;
+struct weston_seat;
 
 int udroid_android_backend_init(struct weston_compositor *ec, ANativeWindow *window,
 				int width, int height, int refresh);
 int udroid_android_backend_start_output(struct weston_compositor *ec);
 void udroid_android_backend_release_seat(void);
+struct weston_seat *udroid_android_backend_get_seat(void);
+void udroid_android_backend_update_surface(ANativeWindow *window, int width, int height);
 void udroid_wayland_pointer_motion_absolute(double x, double y);
 void udroid_wayland_pointer_motion_relative(double dx, double dy);
 void udroid_wayland_pointer_button(unsigned int button, bool pressed);
+void udroid_wayland_pointer_axis(double dx, double dy);
 void udroid_wayland_key(unsigned int keycode, bool pressed);
+
+void udroid_bridge_on_guest_clipboard_text(const char *text);
+void udroid_bridge_on_text_input_state(bool enabled, uint32_t hint,
+				       uint32_t purpose, const char *surrounding,
+				       int32_t cursor, int32_t anchor, int32_t x,
+				       int32_t y, int32_t width, int32_t height);
 
 #ifdef __cplusplus
 }

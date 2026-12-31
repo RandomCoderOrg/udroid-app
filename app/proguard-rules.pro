@@ -21,7 +21,6 @@
 # The optional gfxstream presenter is entered through exact JNI names.
 -keep class org.randomcoder.udroid.gfxstream.AhbSurfacePresenterView { *; }
 
-# libudroid_wayland resolves the embedded Weston JNI bridge by exact names.
--keep class org.randomcoder.udroid.wayland.WaylandNativeBridge {
-    native <methods>;
-}
+# libudroid_wayland resolves the embedded Weston JNI bridge and its
+# compositor-thread callbacks by exact names.
+-keep class org.randomcoder.udroid.wayland.WaylandNativeBridge { *; }

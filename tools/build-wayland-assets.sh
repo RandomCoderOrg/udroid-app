@@ -217,6 +217,17 @@ Version: ${WAYLAND_VERSION}
 wayland_scanner=$WORK/host-prefix/bin/wayland-scanner
 EOF
 
+    local wp="$prefix/share/wayland-protocols/unstable/text-input"
+    "$WORK/host-prefix/bin/wayland-scanner" server-header \
+        "$wp/text-input-unstable-v3.xml" \
+        "$WESTON_SRC/udroid-embed/text-input-unstable-v3-server-protocol.h"
+    "$WORK/host-prefix/bin/wayland-scanner" private-code \
+        "$wp/text-input-unstable-v3.xml" \
+        "$WESTON_SRC/udroid-embed/text-input-unstable-v3-protocol.c"
+    "$WORK/host-prefix/bin/wayland-scanner" server-header \
+        "$wp/text-input-unstable-v1.xml" \
+        "$WESTON_SRC/udroid-embed/text-input-unstable-v1-server-protocol.h"
+
     local cc="$TOOLCHAIN/${compiler_triple}26-clang"
     [[ -x "$cc" ]] || { echo "NDK compiler not found: $cc" >&2; exit 2; }
     cat > "$abi_work/cross.txt" <<EOF

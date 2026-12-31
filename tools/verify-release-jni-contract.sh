@@ -55,9 +55,19 @@ required_symbols=(
     "org.randomcoder.udroid.x11.X11NativeBridge void cursorWindowChanged(android.view.Surface)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge boolean nativeStart(android.view.Surface,int,int,int,java.lang.String)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeStop()"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge boolean nativeUpdateSurface(android.view.Surface,int,int)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativePointerMotionAbsolute(double,double)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativePointerMotionRelative(double,double)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativePointerAxis(double,double)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativePointerButton(int,boolean)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeKey(int,boolean)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeSetClipboardText(java.lang.String)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeTextInputCommit(java.lang.String)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeTextInputPreedit(java.lang.String)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeTextInputDelete(int,int)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeTextInputAction(int)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void onGuestClipboardText(java.lang.String)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge void onTextInputState(boolean,int,int,java.lang.String,int,int,int,int,int,int)"
 )
 
 missing=0

@@ -17,6 +17,7 @@ decision.
 Companion documents:
 
 - [Graphics documentation map](README.md)
+- [Wayland-to-Android bridge inventory and decisions](WAYLAND_ANDROID_BRIDGE.md)
 - [Embedded X11 runtime architecture](../X11_RUNTIME_ARCHITECTURE.md)
 - [Mali SPHAL in uDroid](MALI_SPHAL.md)
 - [Android-aware display presenter plan](../ANDROID_AWARE_DISPLAY_PRESENTER_PLAN.md)
