@@ -45,9 +45,9 @@ struct android_output {
 	struct android_backend *backend;
 	struct weston_mode mode;
 	struct wl_event_source *finish_frame_timer;
-	struct wl_event_source *tick_timer;
 	struct weston_renderbuffer *renderbuffer;
 	bool present_failed_logged;
+	bool needs_full_present;
 };
 
 struct android_backend {
@@ -117,17 +117,21 @@ android_output_repaint(struct weston_output *output_base)
 	struct android_backend *backend = output->backend;
 	struct weston_compositor *ec = output_base->compositor;
 	pixman_region32_t damage;
-	int delay_msec;
+	bool had_damage;
+	bool should_present;
 	bool presented = false;
 
 	assert(output);
 
 	pixman_region32_init(&damage);
 	weston_output_flush_damage_for_primary_plane(output_base, &damage);
+	had_damage = pixman_region32_not_empty(&damage);
 	ec->renderer->repaint_output(&output->base, &damage, output->renderbuffer);
 	pixman_region32_fini(&damage);
 
-	if (backend->window && output->renderbuffer) {
+	should_present = backend->window && output->renderbuffer &&
+			 (had_damage || output->needs_full_present);
+	if (should_present) {
 		pixman_image_t *image =
 			ec->renderer->pixman->renderbuffer_get_image(output->renderbuffer);
 		if (image) {
@@ -137,9 +141,11 @@ android_output_repaint(struct weston_output *output_base)
 			const uint8_t *src = (const uint8_t *) pixman_image_get_data(image);
 			ANativeWindow_Buffer buffer;
 			int lock = ANativeWindow_lock(backend->window, &buffer, NULL);
+			int present_result;
 
-			if (lock == 0) {
-				output->present_failed_logged = false;
+			if (lock != 0) {
+				present_result = lock;
+			} else {
 				uint8_t *dst = (uint8_t *) buffer.bits;
 				int row_bytes = MIN(width * 4, MIN(buffer.stride * 4, src_stride));
 				int rows = MIN(height, buffer.height);
@@ -149,25 +155,34 @@ android_output_repaint(struct weston_output *output_base)
 					memcpy(dst + y * buffer.stride * 4,
 					       src + y * src_stride,
 					       row_bytes);
-				ANativeWindow_unlockAndPost(backend->window);
+				present_result =
+					ANativeWindow_unlockAndPost(backend->window);
+			}
+
+			if (present_result == 0) {
+				output->present_failed_logged = false;
+				output->needs_full_present = false;
 				presented = true;
-			} else if (!output->present_failed_logged) {
-				output->present_failed_logged = true;
-				__android_log_print(ANDROID_LOG_WARN, "uDroid-Wayland",
-						    "ANativeWindow_lock failed: %d for %dx%d", lock,
-						    width, height);
+			} else {
+				/* Keep the full frame marked dirty and retry on the next
+				 * frame if the surface is transiently unavailable. */
+				if (!output->present_failed_logged) {
+					output->present_failed_logged = true;
+					__android_log_print(
+						ANDROID_LOG_WARN, "uDroid-Wayland",
+						"ANativeWindow present failed: %d for %dx%d",
+						present_result, width, height);
+				}
+				weston_output_schedule_repaint(output_base);
 			}
 		}
 	}
 
-	if (!presented && backend->window && !output->present_failed_logged)
+	if (should_present && !presented && !output->present_failed_logged)
 		weston_log("android backend: frame %dx%d could not be presented\n",
 			   output->mode.width, output->mode.height);
 
-	delay_msec = millihz_to_nsec(output->mode.refresh) / 1000000;
-	if (delay_msec <= 0)
-		delay_msec = 16;
-	wl_event_source_timer_update(output->finish_frame_timer, delay_msec);
+	weston_output_arm_frame_timer(output_base, output->finish_frame_timer);
 
 	return 0;
 }
@@ -187,11 +202,6 @@ android_output_disable(struct weston_output *base)
 		wl_event_source_remove(output->finish_frame_timer);
 		output->finish_frame_timer = NULL;
 	}
-	if (output->tick_timer) {
-		wl_event_source_remove(output->tick_timer);
-		output->tick_timer = NULL;
-	}
-
 	renderer = base->compositor->renderer;
 	if (renderer && renderer->type == WESTON_RENDERER_PIXMAN) {
 		if (output->renderbuffer) {
@@ -215,16 +225,6 @@ android_output_destroy(struct weston_output *base)
 	if (backend && backend->output == output)
 		backend->output = NULL;
 	free(output);
-}
-
-static int
-android_output_tick(void *data)
-{
-	struct android_output *output = data;
-
-	weston_output_schedule_repaint(&output->base);
-	wl_event_source_timer_update(output->tick_timer, 16);
-	return 1;
 }
 
 static int
@@ -253,14 +253,6 @@ android_output_enable(struct weston_output *base)
 		weston_log("android backend: failed to add frame timer\n");
 		return -1;
 	}
-	output->tick_timer = wl_event_loop_add_timer(loop, android_output_tick, output);
-	if (!output->tick_timer) {
-		weston_log("android backend: failed to add tick timer\n");
-		wl_event_source_remove(output->finish_frame_timer);
-		output->finish_frame_timer = NULL;
-		return -1;
-	}
-	wl_event_source_timer_update(output->tick_timer, 16);
 
 	pixman = backend->compositor->renderer->pixman;
 	ret = pixman->output_create(base, &options);
@@ -268,8 +260,6 @@ android_output_enable(struct weston_output *base)
 		weston_log("android backend: pixman output_create failed\n");
 		wl_event_source_remove(output->finish_frame_timer);
 		output->finish_frame_timer = NULL;
-		wl_event_source_remove(output->tick_timer);
-		output->tick_timer = NULL;
 		return -1;
 	}
 	output->renderbuffer =
@@ -280,10 +270,9 @@ android_output_enable(struct weston_output *base)
 		pixman->output_destroy(base);
 		wl_event_source_remove(output->finish_frame_timer);
 		output->finish_frame_timer = NULL;
-		wl_event_source_remove(output->tick_timer);
-		output->tick_timer = NULL;
 		return -1;
 	}
+	output->needs_full_present = true;
 
 	if (backend->window) {
 		ANativeWindow_setBuffersGeometry(backend->window, options.fb_size.width,
@@ -435,6 +424,8 @@ udroid_android_backend_update_surface(ANativeWindow *window, int width, int heig
 {
 	struct android_backend *b = active_backend;
 	struct weston_mode mode;
+	bool window_changed;
+	bool have_output;
 
 	if (!b) {
 		if (window)
@@ -445,22 +436,30 @@ udroid_android_backend_update_surface(ANativeWindow *window, int width, int heig
 			    "update_surface window=%p size=%dx%d", (void *) window,
 			    width, height);
 
-	if (b->window != window) {
+	window_changed = b->window != window;
+	have_output = b->output && width > 0 && height > 0;
+
+	if (window_changed) {
 		if (b->window)
 			ANativeWindow_release(b->window);
 		b->window = window;
+		if (window && have_output)
+			b->output->needs_full_present = true;
 	}
 
 	if (b->window) {
 		ANativeWindow_setBuffersGeometry(b->window, width, height,
 						 WINDOW_FORMAT_RGBX_8888);
 	}
-	if (!b->output || width <= 0 || height <= 0)
+	if (!have_output)
 		return;
 	if (b->output->base.current_mode &&
 	    b->output->base.current_mode->width == width &&
-	    b->output->base.current_mode->height == height)
+	    b->output->base.current_mode->height == height) {
+		if (window_changed && window)
+			weston_output_schedule_repaint(&b->output->base);
 		return;
+	}
 
 	memset(&mode, 0, sizeof(mode));
 	mode.width = width;
@@ -579,6 +578,7 @@ android_output_switch_mode(struct weston_output *base, struct weston_mode *targe
 		weston_log("android backend: failed to recreate renderbuffer\n");
 		return -1;
 	}
+	output->needs_full_present = true;
 
 	weston_output_schedule_repaint(base);
 	return 0;

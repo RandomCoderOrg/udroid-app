@@ -544,6 +544,49 @@ file on disk and preserve original animated formats such as GIF.
   no selection. Guest PRIMARY is intentionally not mirrored to Android's
   clipboard; only explicit guest CLIPBOARD selections are.
 
+### Presentation scheduling and idle CPU — implemented
+
+**Chosen method**
+
+- The early Android backend drove a forced 16 ms tick timer that called
+  `weston_output_schedule_repaint()` unconditionally, so even an idle preview
+  copied the full 720x1519 XRGB framebuffer into `ANativeWindow` 60 times per
+  second.
+- The tick timer is removed. Repaints are now scheduled only by Weston damage
+  and client frame callbacks. `android_output_repaint()` skips
+  `ANativeWindow_lock()`/copy when the primary-plane damage region is empty
+  unless `needs_full_present` is set.
+- `needs_full_present` is set on output enable, mode change, and surface
+  attach, so static content is presented once after resize/detach/reattach
+  without requiring continuous ticking.
+- Frame completion is handed to `weston_output_arm_frame_timer()` instead of
+  arming a timer from the end of the copy; this follows Weston's frame timing
+  contract used by the X11/RDP/VNC backends.
+- If `ANativeWindow_lock()` or `unlockAndPost()` fails transiently, the frame
+  stays marked for full present, the failure is logged once, and repaint is
+  rescheduled until the surface recovers.
+
+**Probe evidence**
+
+- With the preview idle (no animating client), the compositor consumed **0
+  CPU ticks over 5 seconds** (`utime+stime` delta 0, 0.0% at USER_HZ=100),
+  compared with the previous unconditional 16 ms tick + full-frame copy.
+- An actively animated client (`weston-simple-shm` or animated GIFs in
+  Obsidian) continued rendering; two screenshots 1s apart showed the cat GIF
+  region changing (47,475 pixels), confirming frame callbacks still drive
+  animation.
+- Rotating the device with Obsidian live produced `update_surface
+  size=1547x647` then `720x1519` with the same compositor PID (`14979`). One
+  transient `ANativeWindow present failed: -22` was recovered via the retry
+  path and both orientations rendered; no full-frame tick was needed.
+
+**Known limitations**
+
+- Presentation is still a full-frame CPU copy when a frame is presented;
+  partial damage presentation into a multi-buffered Android
+  `SurfaceView` is unsafe without buffer-age knowledge. GPU/DMA-BUF
+  presentation remains the larger future performance step.
+
 ### Surface resize/rotation and detach/reattach — implemented
 
 **Chosen method**
@@ -587,7 +630,6 @@ file on disk and preserve original animated formats such as GIF.
 
 - Implement Wayland drag-and-drop (`wl_data_device.start_drag` <-> Android
   `DragEvent`) including drag icon surfaces and MIME negotiation.
-- Remove the forced 16 ms repaint tick and move to damage/frame scheduling.
 - Add `wp_fractional_scale_v1`/output transform and Android density mapping.
 - Add committed automated protocol probes/instrumentation for multi-touch,
   gestures, IME, rich clipboard, and cursor visibility in CI. The probes used

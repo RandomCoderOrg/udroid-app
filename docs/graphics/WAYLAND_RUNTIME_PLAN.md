@@ -239,9 +239,10 @@ Verified on a connected Samsung SM-M326B (Android 13, arm64):
   to the activity recreate the compositor cleanly without leaving a stale
   socket.
 
-This checkpoint is CPU-shared-memory only and forces a repaint tick; it is not
-yet a general desktop session or a replacement for the X11 path. GPU/DMA-BUF
-presentation, native input parity, and Xwayland remain follow-up work.
+This checkpoint is CPU-shared-memory only and originally forced a repaint
+tick (later removed by damage-driven frame scheduling); it is not yet a general
+desktop session or a replacement for the X11 path. GPU/DMA-BUF presentation,
+native input parity, and Xwayland remain follow-up work.
 
 ## Non-goals
 
