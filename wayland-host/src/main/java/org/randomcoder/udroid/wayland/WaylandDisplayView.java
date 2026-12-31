@@ -1,7 +1,10 @@
 package org.randomcoder.udroid.wayland;
 
+import android.app.Activity;
+import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.PixelFormat;
@@ -12,6 +15,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.util.Log;
+import android.view.DragAndDropPermissions;
+import android.view.DragEvent;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -103,6 +108,18 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
                 String imageMime,
                 String fallbackImagePath,
                 String fallbackImageMime);
+
+        boolean onWaylandDragStarted(ClipDescription description);
+
+        void onWaylandDragEntered(double x, double y);
+
+        void onWaylandDragLocation(double x, double y);
+
+        void onWaylandDragDrop(double x, double y, ClipData clipData);
+
+        void onWaylandDragExited();
+
+        void onWaylandDragEnded(boolean successful);
     }
 
     private static final String[] IME_IMAGE_MIME_TYPES = {
@@ -191,6 +208,70 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
         setFocusable(true);
         setFocusableInTouchMode(true);
         setKeepScreenOn(true);
+        setOnDragListener((view, event) -> {
+            Listener current = listener;
+            if (current == null) return false;
+            switch (event.getAction()) {
+                case DragEvent.ACTION_DRAG_STARTED:
+                    {
+                        ClipDescription description = event.getClipDescription();
+                        return description != null
+                                && current.onWaylandDragStarted(description);
+                    }
+                case DragEvent.ACTION_DRAG_ENTERED:
+                    {
+                        current.onWaylandDragEntered(dragX(event), dragY(event));
+                        return true;
+                    }
+                case DragEvent.ACTION_DRAG_LOCATION:
+                    {
+                        current.onWaylandDragLocation(dragX(event), dragY(event));
+                        return true;
+                    }
+                case DragEvent.ACTION_DROP:
+                    {
+                        DragAndDropPermissions permissions = requestDropPermissions(event);
+                        try {
+                            ClipData clipData = event.getClipData();
+                            if (clipData != null) {
+                                current.onWaylandDragDrop(dragX(event), dragY(event), clipData);
+                            }
+                        } finally {
+                            if (permissions != null) permissions.release();
+                        }
+                        return true;
+                    }
+                case DragEvent.ACTION_DRAG_EXITED:
+                    current.onWaylandDragExited();
+                    return true;
+                case DragEvent.ACTION_DRAG_ENDED:
+                    current.onWaylandDragEnded(event.getResult());
+                    return true;
+                default:
+                    return true;
+            }
+        });
+    }
+
+    private DragAndDropPermissions requestDropPermissions(DragEvent event) {
+        Context context = getContext();
+        while (context instanceof ContextWrapper) {
+            if (context instanceof Activity) {
+                return ((Activity) context).requestDragAndDropPermissions(event);
+            }
+            context = ((ContextWrapper) context).getBaseContext();
+        }
+        return null;
+    }
+
+    private double dragX(DragEvent event) {
+        double width = viewportWidth > 0 ? viewportWidth : getWidth();
+        return clamp(event.getX(), 0.0, Math.max(1.0, width));
+    }
+
+    private double dragY(DragEvent event) {
+        double height = viewportHeight > 0 ? viewportHeight : getHeight();
+        return clamp(event.getY(), 0.0, Math.max(1.0, height));
     }
 
     public void setListener(Listener listener) {

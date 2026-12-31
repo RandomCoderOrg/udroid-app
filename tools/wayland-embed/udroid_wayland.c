@@ -85,6 +85,20 @@ Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeSetClipboardConten
 	jstring uri_list, jstring image_path, jstring image_mime,
 	jstring fallback_image_path, jstring fallback_image_mime);
 JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeDragBegin(
+	JNIEnv *env, jclass clazz, jstring mime_types, jdouble x, jdouble y);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeDragMove(
+	JNIEnv *env, jclass clazz, jdouble x, jdouble y);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeDragDrop(
+	JNIEnv *env, jclass clazz, jdouble x, jdouble y, jstring plain,
+	jstring html, jstring uri_list, jstring image_path, jstring image_mime,
+	jstring fallback_image_path, jstring fallback_image_mime);
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeDragCancel(
+	JNIEnv *env, jclass clazz);
+JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativePointerButton(
 	JNIEnv *env, jclass clazz, jint button, jboolean pressed);
 JNIEXPORT void JNICALL
@@ -132,6 +146,10 @@ enum udroid_input_type {
 	UDROID_INPUT_TEXT_ACTION,
 	UDROID_INPUT_CLIPBOARD_SET,
 	UDROID_INPUT_UPDATE_SURFACE,
+	UDROID_INPUT_DRAG_BEGIN,
+	UDROID_INPUT_DRAG_MOVE,
+	UDROID_INPUT_DRAG_DROP,
+	UDROID_INPUT_DRAG_CANCEL,
 };
 
 struct udroid_input_event {
@@ -642,6 +660,29 @@ input_source_handler(int fd, uint32_t mask, void *data)
 				ops->update_surface(event.window, event.width,
 						    event.height);
 				event.window = NULL;
+				break;
+			case UDROID_INPUT_DRAG_BEGIN:
+				if (ops->drag_begin)
+					ops->drag_begin(event.text ? event.text : "",
+							event.a, event.b);
+				break;
+			case UDROID_INPUT_DRAG_MOVE:
+				if (ops->drag_move)
+					ops->drag_move(event.a, event.b);
+				break;
+			case UDROID_INPUT_DRAG_DROP:
+				if (ops->drag_drop)
+					ops->drag_drop(
+						event.text, event.text2,
+						event.text3, event.image,
+						event.image_len, event.text4,
+						event.fallback_image,
+						event.fallback_image_len,
+						event.text5, event.a, event.b);
+				break;
+			case UDROID_INPUT_DRAG_CANCEL:
+				if (ops->drag_cancel)
+					ops->drag_cancel();
 				break;
 			}
 		}
@@ -1306,6 +1347,79 @@ Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeSetClipboardConten
 	}
 	enqueue_input_event(&event);
 }
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeDragBegin(
+	JNIEnv *env, jclass clazz, jstring mime_types, jdouble x, jdouble y)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) clazz;
+	event.type = UDROID_INPUT_DRAG_BEGIN;
+	event.text = jstring_to_utf8_opt(env, mime_types);
+	event.a = x;
+	event.b = y;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeDragMove(
+	JNIEnv *env, jclass clazz, jdouble x, jdouble y)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_DRAG_MOVE;
+	event.a = x;
+	event.b = y;
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeDragDrop(
+	JNIEnv *env, jclass clazz, jdouble x, jdouble y, jstring plain,
+	jstring html, jstring uri_list, jstring image_path, jstring image_mime,
+	jstring fallback_image_path, jstring fallback_image_mime)
+{
+	struct udroid_input_event event = { 0 };
+	char *path;
+
+	(void) clazz;
+	event.type = UDROID_INPUT_DRAG_DROP;
+	event.a = x;
+	event.b = y;
+	event.text = jstring_to_utf8_opt(env, plain);
+	event.text2 = jstring_to_utf8_opt(env, html);
+	event.text3 = jstring_to_utf8_opt(env, uri_list);
+	event.text4 = jstring_to_utf8_opt(env, image_mime);
+	event.text5 = jstring_to_utf8_opt(env, fallback_image_mime);
+	path = jstring_to_utf8_opt(env, image_path);
+	if (path) {
+		event.image = read_file_bytes(path, &event.image_len);
+		free(path);
+	}
+	path = jstring_to_utf8_opt(env, fallback_image_path);
+	if (path) {
+		event.fallback_image =
+			read_file_bytes(path, &event.fallback_image_len);
+		free(path);
+	}
+	enqueue_input_event(&event);
+}
+
+JNIEXPORT void JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeDragCancel(
+	JNIEnv *env, jclass clazz)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_DRAG_CANCEL;
+	enqueue_input_event(&event);
+}
+
 
 JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTextInputCommit(

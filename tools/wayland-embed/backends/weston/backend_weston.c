@@ -183,6 +183,7 @@ weston_backend_stop(struct uwayland_backend *backend)
 		return;
 	state = backend->impl;
 	if (state->compositor) {
+		udroid_wayland_host_drag_cleanup();
 		udroid_input_gestures_shutdown();
 		udroid_cursor_shape_shutdown();
 		udroid_text_input_shutdown();
@@ -255,4 +256,8 @@ const struct uwayland_backend_ops uwayland_backend_weston_ops = {
 	.text_preedit = udroid_text_input_set_preedit,
 	.text_delete = udroid_text_input_delete_surrounding,
 	.text_action = udroid_text_input_action,
+	.drag_begin = udroid_wayland_host_drag_begin,
+	.drag_move = udroid_wayland_host_drag_move,
+	.drag_drop = udroid_wayland_host_drag_drop,
+	.drag_cancel = udroid_wayland_host_drag_cancel,
 };

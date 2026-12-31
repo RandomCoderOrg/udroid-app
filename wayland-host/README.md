@@ -4,7 +4,9 @@ App-agnostic Android Wayland host library extracted from uDroid.
 
 ## What is reusable
 
-- `WaylandDisplayView` — Android `SurfaceView` + pointer/touch/keyboard/IME bridge
+- `WaylandDisplayView` — Android `SurfaceView` + pointer/touch/keyboard/IME
+  and `DragEvent` bridge (cross-app URI drop permissions requested via the
+  host `Activity`)
 - `WaylandCursorOverlayView` — host cursor overlay for client cursor visibility
 - `WaylandClipboardProvider` — read-only `content://` provider for rich media paste
 - `WaylandServerService` — isolated compositor process and Binder protocol
@@ -59,7 +61,8 @@ backend dispatch. It contains no libweston includes or types.
 
 A compositor backend implements `struct uwayland_backend_ops` from
 `tools/wayland-embed/uwayland_backend.h` (output/start/stop/update surface,
-input injection, clipboard/text callbacks) and is registered in
+input injection, clipboard/text callbacks, and drag begin/move/drop/cancel
+hooks) and is registered in
 `tools/wayland-embed/backend_registry.c`. The Weston implementation lives in
 `backends/weston/` (entry `backend_weston.c`) and is selected by default; `UWAYLAND_BACKEND` can select
 another compiled backend by name.

@@ -182,6 +182,23 @@ final class WaylandNativeBridge {
             String fallbackImagePath,
             String fallbackImageMime);
 
+    static native void nativeDragBegin(String mimeTypes, double x, double y);
+
+    static native void nativeDragMove(double x, double y);
+
+    static native void nativeDragDrop(
+            double x,
+            double y,
+            String plain,
+            String html,
+            String uriList,
+            String imagePath,
+            String imageMime,
+            String fallbackImagePath,
+            String fallbackImageMime);
+
+    static native void nativeDragCancel();
+
     static native void nativeTextInputCommit(String text);
 
     static native void nativeTextInputPreedit(String text, int cursorBytes);

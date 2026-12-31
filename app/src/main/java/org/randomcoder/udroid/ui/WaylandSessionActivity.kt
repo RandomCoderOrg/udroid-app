@@ -55,6 +55,8 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private var startRequested = false
     private var waylandReady = false
     private var pendingApplication: LinuxApplication? = null
+    private var dragMimeList: String? = null
+    private var dragDropped = false
     private var lastClipboardSignature: Int? = null
     private var suppressClipboardUntil = 0L
     private var applicationsLoading = false
@@ -408,6 +410,76 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                     service.waylandKey(47, false)
                     service.waylandKey(29, false)
                 }
+
+                override fun onWaylandDragStarted(description: ClipDescription): Boolean {
+                    if (!waylandReady) return false
+                    val offered =
+                        (0 until description.mimeTypeCount)
+                            .mapNotNull { description.getMimeType(it) }
+                            .filter { mime ->
+                                mime.equals("text/plain", ignoreCase = true) ||
+                                    mime.startsWith("text/plain;", ignoreCase = true) ||
+                                    mime.equals("text/html", ignoreCase = true) ||
+                                    mime.startsWith("text/html;", ignoreCase = true) ||
+                                    mime.equals("text/uri-list", ignoreCase = true) ||
+                                    mime.startsWith("image/", ignoreCase = true)
+                            }
+                            .distinct()
+                    if (offered.isEmpty()) return false
+                    val mimes =
+                        buildSet {
+                            addAll(offered)
+                            if (offered.any { it.startsWith("text/plain", ignoreCase = true) }) {
+                                add("text/plain")
+                                add("text/plain;charset=utf-8")
+                            }
+                            if (offered.any { it.startsWith("text/html", ignoreCase = true) }) {
+                                add("text/html")
+                                add("text/html;charset=utf-8")
+                            }
+                        }
+                    dragMimeList = mimes.joinToString("\n")
+                    dragDropped = false
+                    return true
+                }
+
+                override fun onWaylandDragEntered(x: Double, y: Double) {
+                    val mimes = dragMimeList ?: return
+                    runtimeService?.waylandDragBegin(mimes, x, y)
+                }
+
+                override fun onWaylandDragLocation(x: Double, y: Double) {
+                    runtimeService?.waylandDragMove(x, y)
+                }
+
+                override fun onWaylandDragDrop(x: Double, y: Double, clipData: ClipData) {
+                    val payload =
+                        runCatching { buildDragPayload(clipData) }.getOrNull()
+                    if (payload == null) {
+                        runtimeService?.waylandDragCancel()
+                        return
+                    }
+                    dragDropped = true
+                    runtimeService?.waylandDragDrop(
+                        x,
+                        y,
+                        payload.plain,
+                        payload.html,
+                        payload.uriList,
+                        payload.imagePath,
+                        payload.imageMime,
+                        payload.fallbackImagePath,
+                        payload.fallbackImageMime,
+                    )
+                }
+
+                override fun onWaylandDragExited() = Unit
+
+                override fun onWaylandDragEnded(successful: Boolean) {
+                    if (!dragDropped) runtimeService?.waylandDragCancel()
+                    dragMimeList = null
+                    dragDropped = false
+                }
             },
         )
     }
@@ -497,6 +569,9 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     }
 
     override fun onStop() {
+        runtimeService?.waylandDragCancel()
+        dragMimeList = null
+        dragDropped = false
         runtimeService?.setWaylandEventListener(null)
         displayView.hideSoftKeyboard()
         runtimeService?.waylandPointerButton(272, false)
@@ -710,6 +785,44 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         return null
     }
 
+    private fun clearSharedDragMedia() {
+        sharedClipboardDirectory()
+            .listFiles()
+            ?.filter { it.name.startsWith("drag.") }
+            ?.forEach { runCatching { it.deleteRecursively() } }
+    }
+
+    private fun buildDragPayload(clipData: ClipData): DragPayload? {
+        clearSharedDragMedia()
+        val content = readClipData(clipData, "drag")
+        if (content.isEmpty()) return null
+        val staged =
+            stageMedia(
+                baseName = "drag",
+                sourcePath = content.imagePath,
+                mime = content.imageMime,
+                fallbackSourcePath = null,
+                fallbackMime = null,
+            )
+        val uris =
+            buildList {
+                staged?.let { add(it.guestFileUri) }
+                content.uriList
+                    ?.split(Regex("\\s+"))
+                    ?.filter { it.isNotBlank() && !it.startsWith("#") }
+                    ?.forEach { add(it) }
+            }
+        return DragPayload(
+            plain = content.plain,
+            html = content.html,
+            uriList = uris.takeIf { it.isNotEmpty() }?.joinToString("\r\n"),
+            imagePath = staged?.imagePath ?: content.imagePath,
+            imageMime = staged?.imageMime ?: content.imageMime,
+            fallbackImagePath = staged?.fallbackImagePath,
+            fallbackImageMime = staged?.fallbackImageMime,
+        )
+    }
+
     private fun sendClipboardToWayland(content: ClipboardContent) {
         clearSharedClipboardMedia()
         val staged =
@@ -741,6 +854,13 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
 
     private fun readAndroidClipboardContent(): ClipboardContent {
         val clip = clipboardManager.primaryClip ?: return ClipboardContent(null, null, null, null, null)
+        return readClipData(clip, "outgoing")
+    }
+
+    private fun readClipData(
+        clip: ClipData,
+        imagePrefix: String,
+    ): ClipboardContent {
         var plain: String? = null
         var html: String? = null
         var imagePath: String? = null
@@ -766,7 +886,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                 val imageUri = mime != null && mime.startsWith("image/")
                 if (imagePath == null && imageUri) {
                     val extension = WaylandClipboardProvider.extensionForMime(mime)
-                    val destination = File(clipboardDirectory(), "outgoing.$extension")
+                    val destination = File(clipboardDirectory(), "$imagePrefix.$extension")
                     if (copyUriToFile(uri, destination)) {
                         imagePath = destination.absolutePath
                         imageMime = mime
@@ -1152,6 +1272,16 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         val fallbackImagePath: String?,
         val fallbackImageMime: String?,
         val guestFileUri: String,
+    )
+
+    private data class DragPayload(
+        val plain: String?,
+        val html: String?,
+        val uriList: String?,
+        val imagePath: String?,
+        val imageMime: String?,
+        val fallbackImagePath: String?,
+        val fallbackImageMime: String?,
     )
 
     private data class ClipboardContent(

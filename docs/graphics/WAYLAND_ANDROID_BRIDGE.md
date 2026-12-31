@@ -15,7 +15,9 @@ input, clipboard text, cursor overlay, and surface resize. This checkpoint
 completes the input/IME/clipboard parity pass: raw multi-touch, pointer
 gestures, physical mouse, cursor-shape negotiation, rich/image clipboard,
 primary selection, IME preedit/action/panel details, and keyboard visibility
-control.
+control. The reusable Android host was then extracted into `:wayland-host`
+with a compositor backend ABI, and Android-to-guest drag-and-drop drops were
+added on top of that boundary.
 
 ## Scope
 
@@ -32,13 +34,15 @@ Wayland session:
   (`commitContent`) for images/GIFs
 - rich clipboard copy/paste (plain text, HTML, URI list, images) in both
   directions, plus primary selection
+- Android `DragEvent` drops into guest clients (plain/HTML/URI/image offers)
 - cursor shape requests and client cursor visibility arbitration
 - logical display resize/rotation without killing the compositor, and
   attach/detach/reattach of the Android `Surface`
 
 Not in this checkpoint:
 
-- Wayland drag-and-drop (`wl_data_device.start_drag`) / Android `DragEvent`
+- Guest-initiated Wayland drag-and-drop (`wl_data_device.start_drag`) onto
+  Android targets, and Android-visible drag icon surfaces
 - per-Wayland-surface Android `SurfaceControl` windows or Compose semantics
 - Android accessibility/AT-SPI translation
 - a separate guest Wayland input-method client (fcitx/ibus)
@@ -56,7 +60,7 @@ Not in this checkpoint:
 | Text input v3 | `zwp_text_input_manager_v3` (v2), `zwp_text_input_v3` | Android IME `InputConnection`/`EditorInfo` | Implemented in `tools/wayland-embed/backends/weston/text_input.c` |
 | Text input v1 | `zwp_text_input_manager_v1`, `zwp_text_input_v1` | Legacy client IME fallback | Implemented in `tools/wayland-embed/backends/weston/text_input.c` |
 | Input method v1 | `zwp_input_method_manager_v1`, `zwp_input_method_v1` | Only needed if a guest Wayland IME client is used | Not exposed; host is the IME endpoint |
-| Data device | `wl_data_device_manager` v3, `wl_data_device`, `wl_data_source`, `wl_data_offer` | `ClipboardManager` rich copy/paste | Plain/HTML/URI/image selection bridged; DnD not implemented |
+| Data device | `wl_data_device_manager` v3, `wl_data_device`, `wl_data_source`, `wl_data_offer` | `ClipboardManager` rich copy/paste, `DragEvent` drops | Selection bridged both ways; Android->guest drops bridged via host source; guest->Android drags not implemented |
 | Output | `wl_output` | Display size, scale, transform, refresh | Dynamic resize bridged; scale/fractional scale not yet |
 | Viewporter | `wp_viewporter` | Fractional/scaled guest output later | Available; not bridged |
 | Presentation | `wp_presentation` | Frame feedback and pacing | Available; not used by Android backend |
@@ -79,6 +83,7 @@ Not in this checkpoint:
 | Text input / IME | `zwp_text_input_v3` (manager v2) + v1 | Android `InputConnection`, `EditorInfo`, `InputMethodManager` | Implemented; preedit hints/cursor, UTF-8 delete, actions, panel hints |
 | Rich clipboard | `wl_data_device` selection | `ClipboardManager`/`ClipData`; plain, HTML, URI list, image | Implemented both directions; async pipe capture; media via app cache + shared `/tmp/udroid-wayland/clipboard` URI files |
 | Primary selection | `zwp_primary_selection_unstable_v1` | Keyboard-focus offer delivery; mirrors Android clipboard into guest PRIMARY, keeps guest PRIMARY guest-local | Implemented in `tools/wayland-embed/primary_selection.c` |
+| Android->guest drag and drop | `wl_data_device`/`wl_data_source` offer + `wl_data_offer` receive | Android `DragEvent` text/HTML/URI/image payloads; host source visible to guest clients | Implemented in `tools/wayland-embed/backends/weston/drag.c`; guest->Android drags pending |
 | Dynamic resize/rotation | `wl_output` mode + `weston_output_mode_set_native` | `Surface` size change -> output mode switch, Pixman renderbuffer recreate | Implemented; compositor PID survives rotation |
 | Surface detach/reattach | Android `Surface` lifecycle | `surfaceDestroyed` detaches `ANativeWindow`; `surfaceCreated/Changed` reattaches and resizes | Implemented in earlier checkpoint |
 
@@ -524,9 +529,50 @@ file on disk and preserve original animated formats such as GIF.
   - Plain text still round-trips both ways; refocusing the activity also
     re-syncs Android clipboard changes that happened while it was paused.
 
+**Android-to-guest drag and drop — implemented**
+
+- `WaylandDisplayView` now registers an Android `OnDragListener`; the reusable
+  host library exposes drag-started/entered/location/drop/exited/ended
+  callbacks on `WaylandEventListener`.
+- `WaylandSessionActivity` accepts plain text, HTML, URI-list, and image MIME
+  types (also advertising `text/plain;charset=utf-8` and
+  `text/html;charset=utf-8` aliases when applicable). On `ACTION_DROP` it
+  requests temporary cross-app URI permissions, copies/stages the `ClipData`,
+  and sends the same plain/HTML/URI+image payload shape as the clipboard
+  bridge.
+- New host protocol messages (`MESSAGE_DRAG_BEGIN/MOVE/DROP/CANCEL` ->
+  `nativeDragBegin/Move/Drop/Cancel`) cross the `:wayland` service boundary.
+  `uwayland_backend_ops` now has `drag_begin/move/drop/cancel` hooks; Weston
+  implements them in `backends/weston/drag.c` using a resource-less
+  `weston_data_source` and `weston_pointer_start_drag`.
+- Weston normally assumes a client source exists. `patches/weston/0002-host-drag-source.patch`
+  makes data-offer finish/action/drop paths tolerate a source with no
+  `wl_resource`.
+- Wayland clients such as Chromium prefetch offered MIME data via
+  `wl_data_offer.receive` during drag hover, before Android exposes
+  `ClipData` at `ACTION_DROP`. The Weston host source keeps those pipe fds
+  pending and flushes them once the drop payload arrives. A 150 ms event-loop
+  timer separates payload flush from the `wl_data_device.drop` event so the
+  prefetched data reaches the client first (device probe: without deferral
+  Obsidian accepted the offer but dropped no data; with deferral it inserted
+  the dropped text).
+- Some destinations call `wl_data_offer.accept` without `set_actions`; an
+  accepted host offer with action `NONE` falls back to `COPY`.
+- Device verification used the existing Debian Trixie/Obsidian preview: the
+  compositor logged `using compositor backend: weston` and
+  `compositor started (backend=weston): socket=wayland-0 size=720x1519`, the
+  probe drag accepted `text/plain`, `text/html`, and `text/uri-list`, and the
+  drop inserted the probe text into `Vault/Welcome.md` (guest file content
+  verified through the app rootfs). The probe receiver was temporary and is
+  not part of the source tree.
+
 **Known limitations**
 
-- Drag-and-drop is not implemented (`start_drag` / Android `DragEvent`).
+- Drag-and-drop is implemented Android->guest only. Guest-initiated
+  `wl_data_device.start_drag` to Android targets and guest drag icon surfaces
+  are not implemented; Android supplies no payload until `ACTION_DROP`, so
+  Android drag data cannot be prefetched before the drop (the host queues
+  guest prefetch pipe requests and flushes them at drop).
 - Guest URI-list `file://` entries are imported for image files (so media
   preserves original bytes/animation); arbitrary non-image guest files are not
   yet translated into Android storage URIs. Plain/HTML clipboard content
@@ -845,7 +891,8 @@ file on disk and preserve original animated formats such as GIF.
   - dispatch through `struct uwayland_backend_ops`
 - `tools/wayland-embed/uwayland_backend.h` defines the compositor backend
   contract: start/stop/update surface, pointer/touch/key injection, gesture
-  injection, clipboard content, and text-input operations.
+  injection, clipboard content, text-input operations, and host-originated
+  drag begin/move/drop/cancel hooks.
 - `tools/wayland-embed/backends/weston/backend_weston.c` contains all current Weston-specific
   setup/shutdown/input/metrics integration and exports
   `uwayland_backend_weston_ops`.
@@ -857,8 +904,9 @@ file on disk and preserve original animated formats such as GIF.
 
 ## Remaining work
 
-- Implement Wayland drag-and-drop (`wl_data_device.start_drag` <-> Android
-  `DragEvent`) including drag icon surfaces and MIME negotiation.
+- Complete Wayland drag-and-drop for guest-initiated `wl_data_device.start_drag`
+  onto Android targets and drag icon surfaces; Android->guest drops are
+  implemented.
 - Add `wp_fractional_scale_v1`/output transform and Android density mapping.
 - Add committed automated protocol probes/instrumentation for multi-touch,
   gestures, IME, rich clipboard, and cursor visibility in CI. The probes used

@@ -63,6 +63,17 @@ struct uwayland_backend_ops {
 	void (*text_preedit)(const char *text, int32_t cursor_bytes);
 	void (*text_delete)(uint32_t before, uint32_t after);
 	void (*text_action)(uint32_t action);
+
+	/* Host-originated drag source (Android DragEvent -> guest drop). */
+	bool (*drag_begin)(const char *newline_mime_types, double x, double y);
+	void (*drag_move)(double x, double y);
+	void (*drag_drop)(const char *plain, const char *html,
+			  const char *uri_list, const void *image,
+			  size_t image_len, const char *image_mime,
+			  const void *fallback_image,
+			  size_t fallback_image_len,
+			  const char *fallback_image_mime, double x, double y);
+	void (*drag_cancel)(void);
 };
 
 struct uwayland_backend {

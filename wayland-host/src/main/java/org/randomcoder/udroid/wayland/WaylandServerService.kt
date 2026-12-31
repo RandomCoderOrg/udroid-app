@@ -205,6 +205,10 @@ class WaylandServerService : Service() {
                     WaylandServerProtocol.MESSAGE_TEXT_DELETE -> handleTextDelete(message)
                     WaylandServerProtocol.MESSAGE_TEXT_ACTION -> handleTextAction(message)
                     WaylandServerProtocol.MESSAGE_CLIPBOARD_SET -> handleClipboardSet(message)
+                    WaylandServerProtocol.MESSAGE_DRAG_BEGIN -> handleDragBegin(message)
+                    WaylandServerProtocol.MESSAGE_DRAG_MOVE -> handleDragMove(message)
+                    WaylandServerProtocol.MESSAGE_DRAG_DROP -> handleDragDrop(message)
+                    WaylandServerProtocol.MESSAGE_DRAG_CANCEL -> handleDragCancel()
                     else -> return@Handler false
                 }
                 true
@@ -555,6 +559,44 @@ class WaylandServerService : Service() {
             data.getString(WaylandServerProtocol.KEY_FALLBACK_IMAGE_PATH),
             data.getString(WaylandServerProtocol.KEY_FALLBACK_IMAGE_MIME),
         )
+    }
+
+    private fun handleDragBegin(message: Message) {
+        if (!nativeStarted.get()) return
+        WaylandNativeBridge.nativeDragBegin(
+            message.data.getString(WaylandServerProtocol.KEY_DRAG_MIMES).orEmpty(),
+            message.data.getDouble(WaylandServerProtocol.KEY_X, 0.0),
+            message.data.getDouble(WaylandServerProtocol.KEY_Y, 0.0),
+        )
+    }
+
+    private fun handleDragMove(message: Message) {
+        if (!nativeStarted.get()) return
+        WaylandNativeBridge.nativeDragMove(
+            message.data.getDouble(WaylandServerProtocol.KEY_X, 0.0),
+            message.data.getDouble(WaylandServerProtocol.KEY_Y, 0.0),
+        )
+    }
+
+    private fun handleDragDrop(message: Message) {
+        if (!nativeStarted.get()) return
+        val data = message.data
+        WaylandNativeBridge.nativeDragDrop(
+            data.getDouble(WaylandServerProtocol.KEY_X, 0.0),
+            data.getDouble(WaylandServerProtocol.KEY_Y, 0.0),
+            data.getString(WaylandServerProtocol.KEY_TEXT),
+            data.getString(WaylandServerProtocol.KEY_HTML),
+            data.getString(WaylandServerProtocol.KEY_URI_LIST),
+            data.getString(WaylandServerProtocol.KEY_IMAGE_PATH),
+            data.getString(WaylandServerProtocol.KEY_IMAGE_MIME),
+            data.getString(WaylandServerProtocol.KEY_FALLBACK_IMAGE_PATH),
+            data.getString(WaylandServerProtocol.KEY_FALLBACK_IMAGE_MIME),
+        )
+    }
+
+    private fun handleDragCancel() {
+        if (!nativeStarted.get()) return
+        WaylandNativeBridge.nativeDragCancel()
     }
 
     private fun handlePointerButton(message: Message) {

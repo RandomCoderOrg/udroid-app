@@ -308,6 +308,56 @@ class WaylandServerController(
         }
     }
 
+    fun dragBegin(
+        mimeTypes: String,
+        x: Double,
+        y: Double,
+    ) {
+        sendMessage(WaylandServerProtocol.MESSAGE_DRAG_BEGIN) {
+            putString(WaylandServerProtocol.KEY_DRAG_MIMES, mimeTypes)
+            putDouble(WaylandServerProtocol.KEY_X, x)
+            putDouble(WaylandServerProtocol.KEY_Y, y)
+        }
+    }
+
+    fun dragMove(
+        x: Double,
+        y: Double,
+    ) {
+        sendMessage(WaylandServerProtocol.MESSAGE_DRAG_MOVE) {
+            putDouble(WaylandServerProtocol.KEY_X, x)
+            putDouble(WaylandServerProtocol.KEY_Y, y)
+        }
+    }
+
+    fun dragDrop(
+        x: Double,
+        y: Double,
+        plain: String?,
+        html: String?,
+        uriList: String?,
+        imagePath: String?,
+        imageMime: String?,
+        fallbackImagePath: String?,
+        fallbackImageMime: String?,
+    ) {
+        sendMessage(WaylandServerProtocol.MESSAGE_DRAG_DROP) {
+            putDouble(WaylandServerProtocol.KEY_X, x)
+            putDouble(WaylandServerProtocol.KEY_Y, y)
+            putString(WaylandServerProtocol.KEY_TEXT, plain)
+            putString(WaylandServerProtocol.KEY_HTML, html)
+            putString(WaylandServerProtocol.KEY_URI_LIST, uriList)
+            putString(WaylandServerProtocol.KEY_IMAGE_PATH, imagePath)
+            putString(WaylandServerProtocol.KEY_IMAGE_MIME, imageMime)
+            putString(WaylandServerProtocol.KEY_FALLBACK_IMAGE_PATH, fallbackImagePath)
+            putString(WaylandServerProtocol.KEY_FALLBACK_IMAGE_MIME, fallbackImageMime)
+        }
+    }
+
+    fun dragCancel() {
+        sendMessage(WaylandServerProtocol.MESSAGE_DRAG_CANCEL) {}
+    }
+
     fun updateSurface(
         surface: Surface?,
         width: Int,

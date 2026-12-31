@@ -32,6 +32,10 @@ internal object WaylandServerProtocol {
     const val MESSAGE_GESTURE_PINCH_END = 27
     const val MESSAGE_GESTURE_HOLD_BEGIN = 28
     const val MESSAGE_GESTURE_HOLD_END = 29
+    const val MESSAGE_DRAG_BEGIN = 30
+    const val MESSAGE_DRAG_MOVE = 31
+    const val MESSAGE_DRAG_DROP = 32
+    const val MESSAGE_DRAG_CANCEL = 33
 
     const val KEY_RUNTIME_DIRECTORY = "runtime-directory"
     const val KEY_XKB_ROOT = "xkb-root"
@@ -69,6 +73,7 @@ internal object WaylandServerProtocol {
     const val KEY_IMAGE_MIME = "image-mime"
     const val KEY_FALLBACK_IMAGE_PATH = "fallback-image-path"
     const val KEY_FALLBACK_IMAGE_MIME = "fallback-image-mime"
+    const val KEY_DRAG_MIMES = "drag-mimes"
     const val KEY_BEFORE_LENGTH = "before-length"
     const val KEY_AFTER_LENGTH = "after-length"
     const val KEY_ACTION = "action"

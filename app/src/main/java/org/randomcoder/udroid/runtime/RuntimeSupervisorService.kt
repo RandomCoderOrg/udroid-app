@@ -946,6 +946,49 @@ class RuntimeSupervisorService : Service() {
         )
     }
 
+    fun waylandDragBegin(
+        mimeTypes: String,
+        x: Double,
+        y: Double,
+    ) {
+        waylandController.dragBegin(mimeTypes, x, y)
+    }
+
+    fun waylandDragMove(
+        x: Double,
+        y: Double,
+    ) {
+        waylandController.dragMove(x, y)
+    }
+
+    fun waylandDragDrop(
+        x: Double,
+        y: Double,
+        plain: String?,
+        html: String?,
+        uriList: String?,
+        imagePath: String?,
+        imageMime: String?,
+        fallbackImagePath: String?,
+        fallbackImageMime: String?,
+    ) {
+        waylandController.dragDrop(
+            x,
+            y,
+            plain,
+            html,
+            uriList,
+            imagePath,
+            imageMime,
+            fallbackImagePath,
+            fallbackImageMime,
+        )
+    }
+
+    fun waylandDragCancel() {
+        waylandController.dragCancel()
+    }
+
     fun waylandPointerButton(button: Int, pressed: Boolean) {
         waylandController.pointerButton(button, pressed)
     }

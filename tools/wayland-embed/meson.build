@@ -6,6 +6,7 @@ udroid_wayland = shared_library(
 		'backends/weston/backend_weston.c',
 		'backends/weston/android.c',
 		'backends/weston/clipboard.c',
+		'backends/weston/drag.c',
 		'backends/weston/cursor_shape.c',
 		'backends/weston/input_gestures.c',
 		'backends/weston/primary_selection.c',

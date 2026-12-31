@@ -1,0 +1,69 @@
+--- a/libweston/data-device.c
++++ b/libweston/data-device.c
+@@ -103,17 +103,18 @@
+ static void
+ data_source_notify_finish(struct weston_data_source *source)
+ {
+-	if (!source->actions_set)
++	if (!source->actions_set || !source->offer)
+ 		return;
+ 
+-	if (source->offer->in_ask &&
++	if (source->resource && source->offer->in_ask &&
+ 	    wl_resource_get_version(source->resource) >=
+ 	    WL_DATA_SOURCE_ACTION_SINCE_VERSION) {
+ 		wl_data_source_send_action(source->resource,
+ 					   source->current_dnd_action);
+ 	}
+ 
+-	if (wl_resource_get_version(source->resource) >=
++	if (source->resource &&
++	    wl_resource_get_version(source->resource) >=
+ 	    WL_DATA_SOURCE_DND_FINISHED_SINCE_VERSION) {
+ 		wl_data_source_send_dnd_finished(source->resource);
+ 	}
+@@ -135,7 +136,8 @@
+ 		offer_actions = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
+ 	}
+ 
+-	if (wl_resource_get_version(offer->source->resource) >=
++	if (offer->source->resource &&
++	    wl_resource_get_version(offer->source->resource) >=
+ 	    WL_DATA_SOURCE_ACTION_SINCE_VERSION)
+ 		source_actions = offer->source->dnd_actions;
+ 	else
+@@ -176,7 +178,8 @@
+ 	if (offer->in_ask)
+ 		return;
+ 
+-	if (wl_resource_get_version(offer->source->resource) >=
++	if (offer->source->resource &&
++	    wl_resource_get_version(offer->source->resource) >=
+ 	    WL_DATA_SOURCE_ACTION_SINCE_VERSION)
+ 		wl_data_source_send_action(offer->source->resource, action);
+ 
+@@ -684,16 +687,19 @@
+ 		    data_source->current_dnd_action) {
+ 			wl_data_device_send_drop(drag->base.focus_resource);
+ 
+-			if (wl_resource_get_version(data_source->resource) >=
++			if (data_source->resource &&
++			    wl_resource_get_version(data_source->resource) >=
+ 			    WL_DATA_SOURCE_DND_DROP_PERFORMED_SINCE_VERSION)
+ 				wl_data_source_send_dnd_drop_performed(data_source->resource);
+ 
+-			data_source->offer->in_ask =
+-				data_source->current_dnd_action ==
+-				WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK;
++			if (data_source->offer)
++				data_source->offer->in_ask =
++					data_source->current_dnd_action ==
++					WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK;
+ 
+ 			data_source->seat = NULL;
+-		} else if (wl_resource_get_version(data_source->resource) >=
++		} else if (data_source->resource &&
++			   wl_resource_get_version(data_source->resource) >=
+ 			   WL_DATA_SOURCE_DND_FINISHED_SINCE_VERSION) {
+ 			wl_data_source_send_cancelled(data_source->resource);
+ 		}

@@ -31,4 +31,17 @@ void udroid_wayland_touch_cancel(void);
 void udroid_pointer_cursor_changed(void *pointer, bool visible);
 void udroid_wayland_key(unsigned int keycode, bool pressed);
 
+bool udroid_wayland_host_drag_begin(const char *newline_mime_types,
+				    double x, double y);
+void udroid_wayland_host_drag_move(double x, double y);
+void udroid_wayland_host_drag_drop(const char *plain, const char *html,
+				   const char *uri_list, const void *image,
+				   size_t image_len, const char *image_mime,
+				   const void *fallback_image,
+				   size_t fallback_image_len,
+				   const char *fallback_image_mime,
+				   double x, double y);
+void udroid_wayland_host_drag_cancel(void);
+void udroid_wayland_host_drag_cleanup(void);
+
 #endif
