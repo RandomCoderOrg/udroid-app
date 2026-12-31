@@ -68,7 +68,19 @@ struct clipboard_capture {
 	struct wl_event_source *timer;
 };
 
+struct async_send {
+	struct wl_list link;
+	struct udroid_clipboard_data *data;
+	const unsigned char *bytes;
+	size_t length;
+	size_t offset;
+	int fd;
+	struct wl_event_source *source;
+};
+
 static struct weston_seat *clipboard_seat;
+static struct wl_event_loop *clipboard_event_loop;
+static struct wl_list async_sends;
 static struct wl_listener selection_listener;
 static bool selection_listener_registered;
 static bool clipboard_initialized;
@@ -205,21 +217,53 @@ data_find_format(struct udroid_clipboard_data *data, const char *mime)
 }
 
 static void
-write_all_close(int fd, const void *bytes, size_t length)
+async_send_destroy(struct async_send *send)
 {
-	const unsigned char *cursor = bytes;
-	size_t offset = 0;
-
-	while (offset < length) {
-		ssize_t written = write(fd, cursor + offset, length - offset);
-		if (written < 0) {
-			if (errno == EINTR)
-				continue;
-			break;
-		}
-		offset += (size_t) written;
+	if (!send)
+		return;
+	if (send->source) {
+		wl_event_source_remove(send->source);
+		send->source = NULL;
 	}
-	close(fd);
+	if (send->fd >= 0) {
+		close(send->fd);
+		send->fd = -1;
+	}
+	wl_list_remove(&send->link);
+	udroid_clipboard_data_unref(send->data);
+	free(send);
+}
+
+static bool
+async_send_drain(struct async_send *send)
+{
+	while (send->offset < send->length) {
+		ssize_t written = write(send->fd, send->bytes + send->offset,
+					send->length - send->offset);
+		if (written > 0) {
+			send->offset += (size_t) written;
+			continue;
+		}
+		if (written < 0 && errno == EINTR)
+			continue;
+		if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+			return false;
+		/* Broken pipe or other error: drop the remainder. */
+		return true;
+	}
+	return true;
+}
+
+static int
+async_send_writable(int fd, uint32_t mask, void *data)
+{
+	struct async_send *send = data;
+
+	(void) fd;
+	(void) mask;
+	if (async_send_drain(send))
+		async_send_destroy(send);
+	return 0;
 }
 
 bool
@@ -227,13 +271,43 @@ udroid_clipboard_data_send(struct udroid_clipboard_data *data,
 			   const char *mime, int fd)
 {
 	struct clipboard_format *format = data_find_format(data, mime);
+	struct async_send *send;
+	int flags;
 
 	if (!format) {
 		close(fd);
 		return false;
 	}
-	write_all_close(fd, format->data ? format->data : (const void *) "",
-			format->data ? format->length : 0);
+	if (format->length == 0) {
+		close(fd);
+		return true;
+	}
+	if (!clipboard_event_loop) {
+		close(fd);
+		return false;
+	}
+	flags = fcntl(fd, F_GETFL, 0);
+	if (flags >= 0)
+		(void) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+	send = xzalloc(sizeof(*send));
+	send->data = data;
+	udroid_clipboard_data_ref(data);
+	send->bytes = format->data;
+	send->length = format->length;
+	send->offset = 0;
+	send->fd = fd;
+	wl_list_insert(&async_sends, &send->link);
+	if (async_send_drain(send)) {
+		async_send_destroy(send);
+		return true;
+	}
+	send->source = wl_event_loop_add_fd(
+		clipboard_event_loop, fd, WL_EVENT_WRITABLE,
+		async_send_writable, send);
+	if (!send->source) {
+		async_send_destroy(send);
+		return false;
+	}
 	return true;
 }
 
@@ -671,6 +745,11 @@ udroid_clipboard_init(struct weston_seat *seat)
 	clipboard_seat = seat;
 	host_source = NULL;
 	active_capture = NULL;
+	wl_list_init(&async_sends);
+	clipboard_event_loop =
+		seat && seat->compositor && seat->compositor->wl_display
+			? wl_display_get_event_loop(seat->compositor->wl_display)
+			: NULL;
 	if (!seat)
 		return;
 	selection_listener.notify = selection_signal_handler_v2;
@@ -687,6 +766,11 @@ udroid_clipboard_shutdown(void)
 	if (!clipboard_initialized)
 		return;
 	clipboard_initialized = false;
+	while (!wl_list_empty(&async_sends)) {
+		struct async_send *send =
+			container_of(async_sends.next, struct async_send, link);
+		async_send_destroy(send);
+	}
 	if (active_capture)
 		clipboard_capture_destroy(active_capture);
 	if (selection_listener_registered) {
@@ -703,6 +787,7 @@ udroid_clipboard_shutdown(void)
 	}
 	host_source_release_detached(old_source);
 	clipboard_seat = NULL;
+	clipboard_event_loop = NULL;
 }
 
 void

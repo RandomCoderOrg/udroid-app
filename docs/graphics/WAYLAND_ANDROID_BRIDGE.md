@@ -403,6 +403,14 @@ directly (8 MiB cap per clipboard transfer).
     clipboard installs an empty compositor-owned source (no MIME types)
     instead of a NULL selection so Weston's clipboard cache does not restore
     the previous content.
+  - Host source sends are asynchronous and non-blocking: `data_send` sets
+    `O_NONBLOCK` on the passed fd, drains what fits immediately, and registers
+    a `WL_EVENT_WRITABLE` event source to finish the transfer and close the fd.
+    This is required because Weston's clipboard cache calls `source->send`
+    synchronously on the compositor thread while its cache pipe is still
+    unread; a blocking write for a payload larger than the pipe capacity
+    (e.g. a large GIF/image) deadlocked the compositor and all Wayland
+    clients.
 - **Primary selection** (`tools/wayland-embed/primary_selection.c`):
   - Implements `zwp_primary_selection_device_manager_v1` (v1):
     source/offer/device resources, `set_selection`, `send`, `cancelled`,
@@ -441,6 +449,11 @@ directly (8 MiB cap per clipboard transfer).
   MIME types) to the guest, the probe did not re-read the old content, Android
   `dumpsys`-style dump showed `clipboard=null`, and guest `wl-paste` printed
   `Nothing is copied`.
+- Large clipboard/GIF transfer regression check: pasting a 76,426-byte Gboard
+  GIF into Zim created a 60,280-byte attachment inline, and the compositor
+  thread remained idle in `epoll_wait`. Before the asynchronous send fix, the
+  compositor thread was observed blocked in `pipe_write` on its clipboard
+  cache pipe, freezing Zim, Gboard commits, and all new Wayland clients.
 
 **Known limitations**
 
