@@ -48,6 +48,7 @@ import org.randomcoder.udroid.virgl.VirglProotLaunchProfile
 import org.randomcoder.udroid.virgl.VenusGuestRuntimeInstaller
 import org.randomcoder.udroid.virgl.parseZinkRequirements
 import org.randomcoder.udroid.wayland.WaylandEventListener
+import org.randomcoder.udroid.wayland.WaylandLaunchStore
 import org.randomcoder.udroid.wayland.WaylandRuntimePaths
 import org.randomcoder.udroid.wayland.WaylandServerController
 import org.randomcoder.udroid.x11.X11RuntimePaths
@@ -55,6 +56,7 @@ import org.randomcoder.udroid.x11.X11ServerController
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.nio.file.Files
 import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -90,6 +92,8 @@ class RuntimeSupervisorService : Service() {
     private val waylandLaunchGeneration = AtomicLong(0L)
     private var activeWaylandRootfsName: String? = null
     private val audioConfigurationStore by lazy { AudioConfigurationStore(this) }
+    private val sessionDisplayModeStore by lazy { SessionDisplayModeStore(this) }
+    private val waylandLaunchStore by lazy { WaylandLaunchStore(this) }
     private val desktopConfigurationStore by lazy { DesktopConfigurationStore(this) }
     private val audioController by lazy {
         AudioServerController(this, app.journal, applicationExecutor)
@@ -412,7 +416,19 @@ class RuntimeSupervisorService : Service() {
             terminalTabs.active()
                 ?.takeIf { it.rootfsName == rootfsName }
                 ?.workingDirectory
-        val x11SocketDirectory = X11RuntimePaths.socketDirectory(this).takeIf(File::isDirectory)
+        val displayMode = sessionDisplayModeStore.load(rootfsName)
+        val waylandRuntimeDirectory =
+            if (displayMode == SessionDisplayMode.WAYLAND) {
+                ensureWaylandRuntimeDirectory()
+            } else {
+                null
+            }
+        val x11SocketDirectory =
+            if (displayMode == SessionDisplayMode.WAYLAND) {
+                null
+            } else {
+                X11RuntimePaths.socketDirectory(this).takeIf(File::isDirectory)
+            }
         val audioEndpoint = audioController.endpoint()
         applicationExecutor.execute {
             val prepared =
@@ -431,6 +447,7 @@ class RuntimeSupervisorService : Service() {
                         launchProfile =
                             graphicsLaunchProfile(graphicsProfile, virglServerMode, rootfs),
                         requestedWorkingDirectory = inheritedWorkingDirectory,
+                        waylandRuntimeDirectory = waylandRuntimeDirectory,
                     )
                 }
             mainHandler.post {
@@ -694,6 +711,7 @@ class RuntimeSupervisorService : Service() {
         rootfsName: String,
         width: Int,
         height: Int,
+        initialApplication: LinuxApplication? = null,
         callback: (Result<File>) -> Unit,
     ) {
         val runtime = app.runtimeState.current()
@@ -715,7 +733,13 @@ class RuntimeSupervisorService : Service() {
             }
         val existingDirectory = waylandController.activeRuntimeDirectory()
         if (existingDirectory != null && activeWaylandRootfsName == rootfsName) {
-            callback(Result.success(existingDirectory))
+            if (initialApplication != null) {
+                launchWaylandApplication(rootfsName, initialApplication) { result ->
+                    callback(result.map { existingDirectory })
+                }
+            } else {
+                callback(Result.success(existingDirectory))
+            }
             return
         }
         stopWaylandGuestProcess()
@@ -738,7 +762,35 @@ class RuntimeSupervisorService : Service() {
                     )
                 } else {
                     activeWaylandRootfsName = rootfsName
-                    launchWaylandTestClient(rootfs, directory)
+                    val remembered =
+                        waylandLaunchStore.load(rootfs.name)?.toApplication()?.takeIf {
+                            guestExecutableExists(rootfs, it.executable)
+                        }
+                    val target = initialApplication ?: remembered ?: testClientApplication(rootfs)
+                    if (target != null) {
+                        launchWaylandGuest(rootfs, directory, target, persist = true) { result ->
+                            result.onFailure { error ->
+                                app.journal.append(
+                                    component = "wayland",
+                                    severity = "warning",
+                                    event = "client_launch_failed",
+                                    message =
+                                        error.message ?: "Could not launch ${target.name}",
+                                    bootId = app.runtimeState.current().bootId,
+                                    fields = mapOf("rootfs" to rootfs.name),
+                                )
+                            }
+                        }
+                    } else {
+                        app.journal.append(
+                            component = "wayland",
+                            severity = "warning",
+                            event = "client_launch_failed",
+                            message = "No Wayland application or test client is available",
+                            bootId = app.runtimeState.current().bootId,
+                            fields = mapOf("rootfs" to rootfs.name),
+                        )
+                    }
                     callback(Result.success(directory))
                 }
             }
@@ -881,6 +933,18 @@ class RuntimeSupervisorService : Service() {
         waylandController.key(keycode, pressed)
     }
 
+    private fun ensureWaylandRuntimeDirectory(): File =
+        WaylandRuntimePaths.runtimeDirectory(this).apply {
+            check(mkdirs() || isDirectory) {
+                "Could not create the Wayland runtime directory"
+            }
+            File(this, WaylandRuntimePaths.CLIPBOARD_DIRECTORY).let { clipboard ->
+                check(clipboard.mkdirs() || clipboard.isDirectory) {
+                    "Could not create the shared clipboard directory"
+                }
+            }
+        }
+
     fun stopWaylandSession() {
         activeWaylandRootfsName = null
         stopWaylandGuestProcess()
@@ -965,6 +1029,41 @@ class RuntimeSupervisorService : Service() {
             )
             return
         }
+        launchWaylandGuest(rootfs, runtimeDirectory, application, persist = true, callback = callback)
+    }
+
+    fun restartWaylandGuest(
+        rootfsName: String,
+        callback: (Result<Unit>) -> Unit,
+    ) {
+        val rootfs =
+            runCatching { app.rootfsRegistry.directoryFor(rootfsName) }.getOrElse {
+                callback(Result.failure(it))
+                return
+            }
+        val remembered =
+            waylandLaunchStore.load(rootfs.name)?.toApplication()?.takeIf {
+                guestExecutableExists(rootfs, it.executable)
+            }
+        val target = remembered ?: testClientApplication(rootfs)
+        if (target == null) {
+            callback(
+                Result.failure(
+                    IllegalStateException("No Wayland application is available to restart"),
+                ),
+            )
+            return
+        }
+        launchWaylandApplication(rootfsName, target, callback)
+    }
+
+    private fun launchWaylandGuest(
+        rootfs: File,
+        runtimeDirectory: File,
+        application: LinuxApplication,
+        persist: Boolean,
+        callback: ((Result<Unit>) -> Unit)? = null,
+    ) {
         val launchId = waylandLaunchGeneration.incrementAndGet()
         applicationExecutor.execute {
             val result =
@@ -991,7 +1090,7 @@ class RuntimeSupervisorService : Service() {
                     app.journal.appendCommand(
                         component = "wayland",
                         command = launch.command,
-                        bootId = snapshot.bootId,
+                        bootId = app.runtimeState.current().bootId,
                         fields =
                             mapOf(
                                 "rootfs" to rootfs.name,
@@ -999,12 +1098,13 @@ class RuntimeSupervisorService : Service() {
                             ),
                     )
                     val process = startWaylandGuestProcess(launch, launchId)
+                    if (persist) waylandLaunchStore.save(rootfs.name, application)
                     app.journal.append(
                         component = "wayland",
                         severity = "info",
                         event = "client_launched",
                         message = "Launched ${application.name} on the embedded Wayland display",
-                        bootId = snapshot.bootId,
+                        bootId = app.runtimeState.current().bootId,
                         fields =
                             mapOf(
                                 "rootfs" to rootfs.name,
@@ -1013,8 +1113,53 @@ class RuntimeSupervisorService : Service() {
                     )
                     drainWaylandClientOutput(process, rootfs)
                 }
-            mainHandler.post { callback(result) }
+            callback?.let { complete -> mainHandler.post { complete(result) } }
         }
+    }
+
+    private fun testClientApplication(rootfs: File): LinuxApplication? {
+        val executable =
+            listOf("/usr/bin/weston-simple-shm", "/usr/local/bin/weston-simple-shm")
+                .firstOrNull { guestExecutableExists(rootfs, it) }
+                ?: return null
+        return LinuxApplication(
+            id = "udroid-wayland-test-client",
+            name = "Weston test client",
+            genericName = null,
+            comment = "Embedded Wayland diagnostic SHM client",
+            executable = executable,
+            arguments = emptyList(),
+            iconName = null,
+            iconPath = null,
+            desktopFilePath = "",
+            desktopFileGuestPath = "",
+            workingDirectory = "/root",
+            categories = emptyList(),
+            terminal = false,
+        )
+    }
+
+    private fun guestExecutableExists(
+        rootfs: File,
+        executable: String,
+    ): Boolean {
+        if (executable.startsWith("/")) return guestFileExists(rootfs, executable)
+        return listOf(
+            "/usr/local/sbin",
+            "/usr/local/bin",
+            "/usr/sbin",
+            "/usr/bin",
+            "/sbin",
+            "/bin",
+        ).any { directory -> guestFileExists(rootfs, "$directory/$executable") }
+    }
+
+    private fun guestFileExists(
+        rootfs: File,
+        guestPath: String,
+    ): Boolean {
+        val file = File(rootfs, guestPath.removePrefix("/"))
+        return file.isFile || Files.isSymbolicLink(file.toPath())
     }
 
     private fun drainWaylandClientOutput(
@@ -1035,64 +1180,6 @@ class RuntimeSupervisorService : Service() {
                         )
                     }
                 }
-            }
-        }
-    }
-
-    private fun launchWaylandTestClient(
-        rootfs: File,
-        runtimeDirectory: File,
-    ) {
-        val launchId = waylandLaunchGeneration.incrementAndGet()
-        applicationExecutor.execute {
-            if (launchId != waylandLaunchGeneration.get()) return@execute
-            val launch =
-                runCatching {
-                    ProotWaylandTestLaunchBuilder.create(
-                        context = this,
-                        runtime = ProotRuntimeInstaller.install(this),
-                        rootfs = rootfs,
-                        waylandRuntimeDirectory = runtimeDirectory,
-                        audioEndpoint = audioController.endpoint(),
-                    )
-                }.getOrElse { error ->
-                    app.journal.append(
-                        component = "wayland",
-                        severity = "warning",
-                        event = "client_launch_failed",
-                        message = error.message ?: "Could not prepare weston-simple-shm",
-                        bootId = app.runtimeState.current().bootId,
-                        fields = mapOf("rootfs" to rootfs.name),
-                    )
-                    return@execute
-                }
-            runCatching {
-                if (launchId != waylandLaunchGeneration.get()) return@runCatching
-                app.journal.appendCommand(
-                    component = "wayland",
-                    command = launch.command,
-                    bootId = app.runtimeState.current().bootId,
-                    fields = mapOf("rootfs" to rootfs.name),
-                )
-                val process = startWaylandGuestProcess(launch, launchId)
-                app.journal.append(
-                    component = "wayland",
-                    severity = "info",
-                    event = "client_launched",
-                    message = "Launched weston-simple-shm on the embedded Wayland display",
-                    bootId = app.runtimeState.current().bootId,
-                    fields = mapOf("rootfs" to rootfs.name),
-                )
-                drainWaylandClientOutput(process, rootfs)
-            }.onFailure { error ->
-                app.journal.append(
-                    component = "wayland",
-                    severity = "error",
-                    event = "client_launch_failed",
-                    message = error.message ?: "Could not start weston-simple-shm",
-                    bootId = app.runtimeState.current().bootId,
-                    fields = mapOf("rootfs" to rootfs.name),
-                )
             }
         }
     }
@@ -1352,6 +1439,28 @@ class RuntimeSupervisorService : Service() {
             }
             return
         }
+        val rootfs =
+            runCatching { app.rootfsRegistry.directoryFor(request.rootfsName) }.getOrElse {
+                publishDesktopFailure(request, it.message ?: "The Linux system is unavailable")
+                return
+            }
+        val displayMode = sessionDisplayModeStore.load(request.rootfsName)
+        val waylandRuntimeDirectory =
+            if (displayMode == SessionDisplayMode.WAYLAND) {
+                waylandController.activeRuntimeDirectory()?.takeIf {
+                    activeWaylandRootfsName == request.rootfsName
+                } ?: run {
+                    publishDesktopFailure(
+                        request,
+                        "Open the Wayland preview before starting a desktop in Wayland mode",
+                    )
+                    return
+                }
+            } else {
+                null
+            }
+        val displayLabel =
+            if (waylandRuntimeDirectory == null) "display :0" else "the embedded Wayland display"
         ownedDesktop.compareAndSet(existing, null)
         val launchToken = UUID.randomUUID().toString()
         desktopLaunchToken.set(launchToken)
@@ -1365,8 +1474,8 @@ class RuntimeSupervisorService : Service() {
                             rootfsName = request.rootfsName,
                             environmentId = request.environment.id,
                             environmentName = request.environment.name,
-                            displayNumber = DISPLAY_NUMBER,
-                            message = "Starting ${request.environment.name} on display :0",
+                            displayNumber = if (waylandRuntimeDirectory == null) DISPLAY_NUMBER else null,
+                            message = "Starting ${request.environment.name} on $displayLabel",
                         ),
                 )
             },
@@ -1381,21 +1490,14 @@ class RuntimeSupervisorService : Service() {
                 mapOf(
                     "rootfs" to request.rootfsName,
                     "environment_id" to request.environment.id,
-                    "display" to DISPLAY_NUMBER,
+                    "display" to
+                        (if (waylandRuntimeDirectory == null) DISPLAY_NUMBER else "wayland"),
                     "compositing" to request.configuration.effectiveCompositingEnabled,
                     "touch_scale" to request.configuration.touchScaleEnabled,
                     "graphics_profile" to request.configuration.graphicsProfile.storageValue,
                 ),
         )
-        val rootfs = app.rootfsRegistry.directoryFor(request.rootfsName)
-        x11Controller.whenReady(rootfs, runtime.bootId) { socketDirectory ->
-            if (desktopLaunchToken.get() != launchToken) return@whenReady
-            if (socketDirectory == null) {
-                if (desktopLaunchToken.compareAndSet(launchToken, null)) {
-                    publishDesktopFailure(request, "Embedded X11 display :0 is unavailable")
-                }
-                return@whenReady
-            }
+        val startLaunch: (File?, File?) -> Unit = { socketDirectory, desktopWaylandDirectory ->
             applicationExecutor.execute {
                 var startingGfxstreamHost: GfxstreamHostController? = null
                 runCatching {
@@ -1449,7 +1551,8 @@ class RuntimeSupervisorService : Service() {
                             }
                         }
                     if (request.configuration.graphicsProfile ==
-                        DesktopGraphicsProfile.VENUS_EXPERIMENTAL
+                            DesktopGraphicsProfile.VENUS_EXPERIMENTAL &&
+                        socketDirectory != null
                     ) {
                         runCatching {
                             logZinkRequirements(
@@ -1480,6 +1583,7 @@ class RuntimeSupervisorService : Service() {
                             configuration = request.configuration,
                             audioEndpoint = audioController.endpoint(),
                             launchProfile = launchProfile,
+                            waylandRuntimeDirectory = desktopWaylandDirectory,
                         )
                     val pidFile =
                         File(cacheDir, "desktop-process-$launchToken.pid").apply {
@@ -1548,9 +1652,19 @@ class RuntimeSupervisorService : Service() {
                                         rootfsName = owned.rootfsName,
                                         environmentId = owned.environment.id,
                                         environmentName = owned.environment.name,
-                                        displayNumber = DISPLAY_NUMBER,
+                                        displayNumber =
+                                            if (desktopWaylandDirectory == null) {
+                                                DISPLAY_NUMBER
+                                            } else {
+                                                null
+                                            },
                                         message =
-                                            "${owned.environment.name} owns display :0",
+                                            "${owned.environment.name} owns " +
+                                                if (desktopWaylandDirectory == null) {
+                                                    "display :0"
+                                                } else {
+                                                    "the embedded Wayland display"
+                                                },
                                     ),
                             )
                         },
@@ -1560,12 +1674,23 @@ class RuntimeSupervisorService : Service() {
                         component = "desktop",
                         severity = "info",
                         event = "desktop_started",
-                        message = "${owned.environment.name} started on display :0",
+                        message =
+                            "${owned.environment.name} started on " +
+                                if (desktopWaylandDirectory == null) {
+                                    "display :0"
+                                } else {
+                                    "the embedded Wayland display"
+                                },
                         bootId = app.runtimeState.current().bootId,
                         fields =
                             mapOf(
                                 "rootfs" to owned.rootfsName,
-                                "display" to DISPLAY_NUMBER,
+                                "display" to
+                                    (if (desktopWaylandDirectory == null) {
+                                        DISPLAY_NUMBER
+                                    } else {
+                                        "wayland"
+                                    }),
                                 "graphics_profile" to
                                     request.configuration.graphicsProfile.storageValue,
                                 "mounts" to owned.mounts.joinToString { it.argument },
@@ -1581,6 +1706,20 @@ class RuntimeSupervisorService : Service() {
                         )
                     }
                 }
+            }
+        }
+        if (waylandRuntimeDirectory != null) {
+            startLaunch(null, waylandRuntimeDirectory)
+        } else {
+            x11Controller.whenReady(rootfs, runtime.bootId) { socketDirectory ->
+                if (desktopLaunchToken.get() != launchToken) return@whenReady
+                if (socketDirectory == null) {
+                    if (desktopLaunchToken.compareAndSet(launchToken, null)) {
+                        publishDesktopFailure(request, "Embedded X11 display :0 is unavailable")
+                    }
+                    return@whenReady
+                }
+                startLaunch(socketDirectory, null)
             }
         }
     }
@@ -2109,7 +2248,19 @@ class RuntimeSupervisorService : Service() {
                         fields = mapOf("exception" to error.javaClass.name),
                     )
                 }
-            val x11SocketDirectory = x11Controller.start(rootfs, bootId)
+            val displayMode = sessionDisplayModeStore.load(rootfs.name)
+            val waylandRuntimeDirectory =
+                if (displayMode == SessionDisplayMode.WAYLAND) {
+                    ensureWaylandRuntimeDirectory()
+                } else {
+                    null
+                }
+            val x11SocketDirectory =
+                if (displayMode == SessionDisplayMode.WAYLAND) {
+                    null
+                } else {
+                    x11Controller.start(rootfs, bootId)
+                }
             ProotTerminalLaunchBuilder.create(
                 context = this,
                 runtime = runtime,
@@ -2117,6 +2268,7 @@ class RuntimeSupervisorService : Service() {
                 x11SocketDirectory = x11SocketDirectory,
                 audioEndpoint = audioController.endpoint(),
                 launchProfile = graphicsLaunchProfile(graphicsProfile, virglServerMode, rootfs),
+                waylandRuntimeDirectory = waylandRuntimeDirectory,
             )
         }.mapCatching { launch ->
             app.journal.appendCommand(

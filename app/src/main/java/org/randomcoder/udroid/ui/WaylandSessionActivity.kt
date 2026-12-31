@@ -42,6 +42,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private lateinit var modeButton: Button
     private lateinit var appsButton: Button
     private lateinit var keysButton: Button
+    private lateinit var moreButton: Button
     private lateinit var cursorView: WaylandCursorOverlayView
     private var cursorSize = 0
     private lateinit var clipboardManager: ClipboardManager
@@ -53,7 +54,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private var surfaceHeight = 0
     private var startRequested = false
     private var waylandReady = false
-    private var waylandRuntimePath: String = ""
+    private var pendingApplication: LinuxApplication? = null
     private var lastClipboardSignature: Int? = null
     private var suppressClipboardUntil = 0L
     private var applicationsLoading = false
@@ -93,6 +94,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
             finish()
             return
         }
+        pendingApplication = applicationFromIntent(intent)
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         onBackPressedDispatcher.addCallback(
             this,
@@ -189,8 +191,27 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ),
         )
+        moreButton =
+            Button(this).apply {
+                isAllCaps = false
+                text = "More"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(6), dp(3), dp(6), dp(3))
+                setOnClickListener { showSessionMenu() }
+            }
         header.addView(
             keysButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        header.addView(
+            moreButton,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1011,12 +1032,18 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         val service = runtimeService ?: return
         if (surface == null || surfaceWidth <= 0 || surfaceHeight <= 0) return
         startRequested = true
-        service.startWaylandSession(rootfsName, surfaceWidth, surfaceHeight) { result ->
+        val initialApplication = pendingApplication
+        service.startWaylandSession(
+            rootfsName,
+            surfaceWidth,
+            surfaceHeight,
+            initialApplication,
+        ) { result ->
             runOnUiThread {
                 result.fold(
-                    onSuccess = { directory ->
+                    onSuccess = {
                         waylandReady = true
-                        waylandRuntimePath = directory.absolutePath
+                        pendingApplication = null
                         appsButton.isEnabled = true
                         updateStatusText()
                         pushAndroidClipboard()
@@ -1034,9 +1061,81 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     }
 
     private fun updateStatusText() {
-        val pathSuffix =
-            if (waylandRuntimePath.isNotBlank()) "\n$waylandRuntimePath" else ""
-        statusView.text = "Wayland preview · ${surfaceWidth}×${surfaceHeight}$pathSuffix"
+        statusView.text = "Wayland preview · ${surfaceWidth}×${surfaceHeight}"
+    }
+
+    private fun applicationFromIntent(intent: Intent?): LinuxApplication? {
+        val executable =
+            intent?.getStringExtra(EXTRA_APP_EXECUTABLE)?.takeIf(String::isNotBlank)
+                ?: return null
+        val arguments =
+            intent.getStringArrayExtra(EXTRA_APP_ARGUMENTS)?.toList() ?: emptyList()
+        val workingDirectory =
+            intent.getStringExtra(EXTRA_APP_WORKING_DIRECTORY)
+                ?.takeIf { it.startsWith("/") }
+                ?: "/root"
+        return LinuxApplication(
+            id = intent.getStringExtra(EXTRA_APP_ID)?.takeIf(String::isNotBlank) ?: "wayland-app",
+            name = intent.getStringExtra(EXTRA_APP_NAME)?.takeIf(String::isNotBlank) ?: "Wayland app",
+            genericName = null,
+            comment = null,
+            executable = executable,
+            arguments = arguments,
+            iconName = null,
+            iconPath = null,
+            desktopFilePath = "",
+            desktopFileGuestPath = "",
+            workingDirectory = workingDirectory,
+            categories = emptyList(),
+            terminal = false,
+        )
+    }
+
+    private fun showSessionMenu() {
+        val actions =
+            arrayOf(
+                "Restart guest app",
+                "Close preview (keep session running)",
+                "Stop Wayland session",
+            )
+        AlertDialog.Builder(this)
+            .setTitle("Wayland session")
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> restartWaylandGuest()
+                    1 -> finish()
+                    2 -> stopWaylandSession()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun restartWaylandGuest() {
+        val service = runtimeService ?: return
+        if (!waylandReady) {
+            statusView.text = "Wayland preview is still starting…"
+            return
+        }
+        statusView.text = "Restarting guest app…"
+        service.restartWaylandGuest(rootfsName) { result ->
+            runOnUiThread {
+                result.fold(
+                    onSuccess = {
+                        updateStatusText()
+                        displayView.requestFocus()
+                    },
+                    onFailure = { error ->
+                        statusView.text = error.message ?: "Could not restart the guest app"
+                    },
+                )
+            }
+        }
+    }
+
+    private fun stopWaylandSession() {
+        runtimeService?.stopWaylandSession()
+        finish()
     }
 
     private fun dp(value: Int): Int =
@@ -1071,10 +1170,28 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
 
     companion object {
         const val EXTRA_ROOTFS_NAME = "rootfs-name"
+        const val EXTRA_APP_ID = "app-id"
+        const val EXTRA_APP_NAME = "app-name"
+        const val EXTRA_APP_EXECUTABLE = "app-executable"
+        const val EXTRA_APP_ARGUMENTS = "app-arguments"
+        const val EXTRA_APP_WORKING_DIRECTORY = "app-working-directory"
         private const val MAX_CLIPBOARD_BYTES = 8 * 1024 * 1024
 
-        fun intent(context: Context, rootfsName: String): Intent =
+        fun intent(
+            context: Context,
+            rootfsName: String,
+            application: LinuxApplication? = null,
+        ): Intent =
             Intent(context, WaylandSessionActivity::class.java)
                 .putExtra(EXTRA_ROOTFS_NAME, rootfsName)
+                .apply {
+                    if (application != null) {
+                        putExtra(EXTRA_APP_ID, application.id)
+                        putExtra(EXTRA_APP_NAME, application.name)
+                        putExtra(EXTRA_APP_EXECUTABLE, application.executable)
+                        putExtra(EXTRA_APP_ARGUMENTS, application.arguments.toTypedArray())
+                        putExtra(EXTRA_APP_WORKING_DIRECTORY, application.workingDirectory)
+                    }
+                }
     }
 }

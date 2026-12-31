@@ -89,6 +89,8 @@ import org.randomcoder.udroid.runtime.ProotMountProfile
 import org.randomcoder.udroid.runtime.ProotMountProfileStore
 import org.randomcoder.udroid.runtime.RuntimePhase
 import org.randomcoder.udroid.runtime.RuntimeSnapshot
+import org.randomcoder.udroid.runtime.SessionDisplayMode
+import org.randomcoder.udroid.runtime.SessionDisplayModeStore
 import org.randomcoder.udroid.runtime.VirglServerMode
 import java.text.DateFormat
 import java.util.Date
@@ -358,6 +360,9 @@ internal fun LinuxSystemPage(
                     environmentProfile.customVariables.size
             item(key = "settings-label") {
                 UdroidSectionLabel("Settings", modifier = Modifier.padding(top = 4.dp))
+            }
+            item(key = "session-display-link") {
+                SessionDisplayModeSetting(rootfsName = rootfs.name)
             }
             item(key = "environment-link") {
                 UdroidToolRow(
@@ -1319,6 +1324,89 @@ private fun StateDatum(
 }
 
 @Composable
+private fun SessionDisplayModeSetting(rootfsName: String) {
+    val context = LocalContext.current
+    val store = remember(context) { SessionDisplayModeStore(context) }
+    var mode by remember(rootfsName) { mutableStateOf(store.load(rootfsName)) }
+    var showDialog by remember(rootfsName) { mutableStateOf(false) }
+    UdroidToolRow(
+        icon = Icons.Rounded.DesktopWindows,
+        title = "Session display",
+        subtitle =
+            when (mode) {
+                SessionDisplayMode.X11 -> "X11 (Lorie) · default"
+                SessionDisplayMode.WAYLAND -> "Wayland (embedded Weston) · experimental"
+            },
+        onClick = { showDialog = true },
+    )
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text("Session display") },
+            text = {
+                Column {
+                    SessionDisplayOption(
+                        title = "X11",
+                        subtitle = "Existing Lorie X11 session",
+                        selected = mode == SessionDisplayMode.X11,
+                    ) {
+                        runCatching { store.save(rootfsName, SessionDisplayMode.X11) }
+                            .onSuccess {
+                                mode = SessionDisplayMode.X11
+                                showDialog = false
+                            }
+                    }
+                    SessionDisplayOption(
+                        title = "Wayland",
+                        subtitle = "Embedded Weston preview",
+                        selected = mode == SessionDisplayMode.WAYLAND,
+                    ) {
+                        runCatching { store.save(rootfsName, SessionDisplayMode.WAYLAND) }
+                            .onSuccess {
+                                mode = SessionDisplayMode.WAYLAND
+                                showDialog = false
+                            }
+                    }
+                    Text(
+                        "Applies to new terminal tabs, app launches, and desktop sessions. " +
+                            "Open the Wayland preview before starting a Wayland desktop.",
+                        modifier = Modifier.padding(top = 10.dp),
+                        color = UdroidMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDialog = false }) { Text("Done") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SessionDisplayOption(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onSelect: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onSelect)
+                .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = onSelect)
+        Column {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(subtitle, color = UdroidMuted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
 private fun DisplayOwnerRow(snapshot: RuntimeSnapshot) {
     val desktop = snapshot.desktop
     val claimed = desktop.phase.isDisplayClaimed() && desktop.rootfsName != null
@@ -1342,7 +1430,8 @@ private fun DisplayOwnerRow(snapshot: RuntimeSnapshot) {
         ) {
             Text(
                 if (claimed) {
-                    "Display :${desktop.displayNumber ?: 0} · ${desktop.environmentName}"
+                    val display = desktop.displayNumber?.let { "Display :$it" } ?: "Wayland display"
+                    "$display · ${desktop.environmentName}"
                 } else {
                     "Display :0 · available"
                 },

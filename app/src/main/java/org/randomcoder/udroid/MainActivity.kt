@@ -74,6 +74,8 @@ import org.randomcoder.udroid.runtime.RuntimeBootstrapManager
 import org.randomcoder.udroid.runtime.RuntimeBootstrapPhase
 import org.randomcoder.udroid.runtime.RuntimeBootstrapService
 import org.randomcoder.udroid.runtime.RuntimeBootstrapState
+import org.randomcoder.udroid.runtime.SessionDisplayMode
+import org.randomcoder.udroid.runtime.SessionDisplayModeStore
 import org.randomcoder.udroid.runtime.TerminalProfileStore
 import org.randomcoder.udroid.runtime.TerminalProfiles
 import org.randomcoder.udroid.runtime.VirglServerMode
@@ -85,6 +87,7 @@ import org.randomcoder.udroid.ui.UdroidDarkCanvas
 import org.randomcoder.udroid.ui.workspaceHistoryAfter
 import org.randomcoder.udroid.ui.UdroidDestination
 import org.randomcoder.udroid.ui.UdroidTheme
+import org.randomcoder.udroid.ui.WaylandSessionActivity
 import org.randomcoder.udroid.ui.workspaceJourney
 import org.randomcoder.udroid.update.AppUpdateContract
 import org.randomcoder.udroid.update.AppUpdateDownloadService
@@ -152,6 +155,7 @@ class MainActivity : ComponentActivity() {
             ),
         )
     private val desktopConfigurationStore by lazy { DesktopConfigurationStore(this) }
+    private val sessionDisplayModeStore by lazy { SessionDisplayModeStore(this) }
     private val audioConfigurationStore by lazy { AudioConfigurationStore(this) }
     private val ociHubTagRepository by lazy { OciHubTagRepository(this) }
     private val distroArchiveSizeStore by lazy { DistroArchiveSizeStore(this) }
@@ -917,6 +921,9 @@ class MainActivity : ComponentActivity() {
             runCatching { desktopConfigurationStore.remove(rootfsName) }
                 .exceptionOrNull()
                 ?.let { cleanupWarnings += it.message ?: "desktop settings" }
+            runCatching { sessionDisplayModeStore.remove(rootfsName) }
+                .exceptionOrNull()
+                ?.let { cleanupWarnings += it.message ?: "session display settings" }
             runCatching { audioConfigurationStore.remove(rootfsName) }
                 .exceptionOrNull()
                 ?.let { cleanupWarnings += it.message ?: "audio settings" }
@@ -1307,6 +1314,14 @@ class MainActivity : ComponentActivity() {
                     linuxApplicationMessage = "Install Linux before launching an app"
                     return
                 }
+        val displayMode = sessionDisplayModeStore.load(rootfsName)
+        if (displayMode == SessionDisplayMode.WAYLAND && !application.terminal) {
+            withRootfsTerminal(rootfsName, newTab = false) { _ ->
+                linuxApplicationMessage = "Opening ${application.name} in Wayland"
+                startActivity(WaylandSessionActivity.intent(this, rootfsName, application))
+            }
+            return
+        }
         withRootfsTerminal(rootfsName, newTab = application.terminal) { service -> launchWithRuntime(service, application, rootfsName) }
     }
 

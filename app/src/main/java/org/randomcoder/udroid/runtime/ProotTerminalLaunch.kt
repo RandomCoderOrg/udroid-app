@@ -6,6 +6,7 @@ import org.randomcoder.udroid.audio.AudioEndpoint
 import org.randomcoder.udroid.install.AndroidRootfsConfigurator
 import org.randomcoder.udroid.install.ProotRuntime
 import org.randomcoder.udroid.install.RootfsInstallationPipeline
+import org.randomcoder.udroid.wayland.WaylandRuntimePaths
 import java.io.File
 import java.nio.file.Files
 
@@ -35,9 +36,19 @@ object ProotTerminalLaunchBuilder {
         audioEndpoint: AudioEndpoint? = null,
         launchProfile: ProotLaunchProfile? = null,
         requestedWorkingDirectory: String? = null,
+        waylandRuntimeDirectory: File? = null,
     ): ProotTerminalLaunch {
-        require(File(rootfs, RootfsInstallationPipeline.READY_MARKER).isFile) {
+        require(RootfsInstallationPipeline.isReady(rootfs)) {
             "The selected Linux image is not ready"
+        }
+        if (waylandRuntimeDirectory != null) {
+            require(waylandRuntimeDirectory.isDirectory) {
+                "The Wayland runtime directory is unavailable"
+            }
+            val guestMountTarget = File(rootfs, "tmp/udroid-wayland")
+            check(guestMountTarget.mkdirs() || guestMountTarget.isDirectory) {
+                "Could not create the guest Wayland runtime directory"
+            }
         }
         runCatching { AndroidRootfsConfigurator().configureShellProfile(rootfs) }
             .onFailure { error ->
@@ -68,6 +79,7 @@ object ProotTerminalLaunchBuilder {
                     ProotMountResolver.sessionMounts(
                         x11SocketDirectory = x11SocketDirectory?.absolutePath,
                         audioAuthDirectory = audioEndpoint?.hostAuthDirectory?.absolutePath,
+                        waylandRuntimeDirectory = waylandRuntimeDirectory?.absolutePath,
                     ),
             )
         val environmentProfile = ProotEnvironmentProfileStore(context).load(rootfs.name)
@@ -94,6 +106,7 @@ object ProotTerminalLaunchBuilder {
                 guestWorkingDirectory = guestWorkingDirectory,
                 guestShell = guestShell,
                 x11SocketDirectory = x11SocketDirectory?.absolutePath,
+                waylandRuntimeDirectory = waylandRuntimeDirectory?.absolutePath,
                 audioAuthDirectory = audioEndpoint?.hostAuthDirectory?.absolutePath,
                 launchProfile = launchProfile,
                 compatibility = compatibility,
@@ -133,12 +146,17 @@ object ProotTerminalLaunchBuilder {
         guestWorkingDirectory: String = guestHome,
         guestShell: String,
         x11SocketDirectory: String? = null,
+        waylandRuntimeDirectory: String? = null,
         audioAuthDirectory: String? = null,
         launchProfile: ProotLaunchProfile? = null,
         compatibility: ProotCompatibilityConfiguration = ProotCompatibilityConfiguration(),
         additionalProotArguments: List<String> = emptyList(),
         mounts: List<ResolvedProotMount> =
-            ProotMountResolver.defaults(x11SocketDirectory, audioAuthDirectory),
+            ProotMountResolver.defaults(
+                x11SocketDirectory,
+                audioAuthDirectory,
+                waylandRuntimeDirectory,
+            ),
         guestEnvironment: List<String> = ProotEnvironmentResolver.resolve(),
         managedEnvironment: List<String> = emptyList(),
         backend: RootfsExecutionBackend = RootfsExecutionBackend.PROOT,
@@ -153,7 +171,17 @@ object ProotTerminalLaunchBuilder {
                     add("LOGNAME=root")
                     add("SHELL=$guestShell")
                     addAll(guestEnvironment)
-                    if (x11SocketDirectory != null) add("DISPLAY=:0")
+                    if (waylandRuntimeDirectory != null) {
+                        add("XDG_RUNTIME_DIR=/tmp/udroid-wayland")
+                        add("WAYLAND_DISPLAY=${WaylandRuntimePaths.SOCKET_NAME}")
+                        add("XDG_SESSION_TYPE=wayland")
+                        add("GDK_BACKEND=wayland")
+                        add("QT_QPA_PLATFORM=wayland")
+                        add("ELECTRON_OZONE_PLATFORM_HINT=wayland")
+                        add("XDG_CURRENT_DESKTOP=UDROID")
+                    } else if (x11SocketDirectory != null) {
+                        add("DISPLAY=:0")
+                    }
                     if (audioAuthDirectory != null) {
                         add("PULSE_SERVER=${AudioEndpoint.GUEST_SERVER}")
                         add("PULSE_COOKIE=${AudioEndpoint.GUEST_AUTH_DIRECTORY}/${AudioEndpoint.COOKIE_NAME}")

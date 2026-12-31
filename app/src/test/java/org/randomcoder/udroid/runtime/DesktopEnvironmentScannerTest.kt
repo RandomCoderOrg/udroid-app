@@ -117,6 +117,43 @@ class DesktopEnvironmentScannerTest {
     }
 
     @Test
+    fun `wayland desktop launch uses embedded runtime environment and mount`() {
+        val desktop =
+            DesktopEnvironment(
+                id = "demo",
+                name = "Demo Wayland",
+                command = listOf("/usr/bin/demo-desktop"),
+                desktopFilePath = "/usr/share/waylandsessions/demo.desktop",
+                kind = DesktopEnvironmentKind.OTHER,
+            )
+        val arguments =
+            ProotDesktopLaunchBuilder.buildArguments(
+                prootPath = "/data/proot",
+                rootfsPath = "/data/rootfs",
+                x11SocketDirectory = null,
+                waylandRuntimeDirectory = "/data/wayland",
+                guestHome = "/root",
+                environment = desktop,
+                configuration =
+                    DesktopConfiguration(
+                        environmentId = desktop.id,
+                        compositingEnabled = false,
+                        touchScaleEnabled = false,
+                    ),
+                hasDbusRunSession = false,
+            )
+
+        assertTrue("/data/wayland:/tmp/udroid-wayland" in arguments)
+        assertTrue("XDG_RUNTIME_DIR=/tmp/udroid-wayland" in arguments)
+        assertTrue("WAYLAND_DISPLAY=wayland-0" in arguments)
+        assertTrue("XDG_SESSION_TYPE=wayland" in arguments)
+        assertTrue("GDK_BACKEND=wayland" in arguments)
+        assertTrue("QT_QPA_PLATFORM=wayland" in arguments)
+        assertFalse("DISPLAY=:0" in arguments)
+        assertFalse("GDK_BACKEND=x11" in arguments)
+    }
+
+    @Test
     fun `desktop launch applies an optional graphics profile to the session command`() {
         val desktop =
             DesktopEnvironment(

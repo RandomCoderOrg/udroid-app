@@ -2,6 +2,7 @@ package org.randomcoder.udroid.runtime
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
@@ -41,6 +42,27 @@ class ProotTerminalLaunchTest {
             arrayOf("/bin/bash", "--login"),
             arguments.takeLast(2).toTypedArray(),
         )
+    }
+
+    @Test
+    fun `wayland terminal launch exports wayland environment and mount`() {
+        val arguments =
+            ProotTerminalLaunchBuilder.buildArguments(
+                linker = "linker64",
+                prootPath = "proot",
+                rootfsPath = "rootfs",
+                guestHome = "/root",
+                guestShell = "/bin/sh",
+                waylandRuntimeDirectory = "/data/wayland",
+            ).toList()
+
+        assertTrue("/data/wayland:/tmp/udroid-wayland" in arguments)
+        assertTrue("XDG_RUNTIME_DIR=/tmp/udroid-wayland" in arguments)
+        assertTrue("WAYLAND_DISPLAY=wayland-0" in arguments)
+        assertTrue("XDG_SESSION_TYPE=wayland" in arguments)
+        assertTrue("GDK_BACKEND=wayland" in arguments)
+        assertTrue("QT_QPA_PLATFORM=wayland" in arguments)
+        assertFalse("DISPLAY=:0" in arguments)
     }
 
     @Test

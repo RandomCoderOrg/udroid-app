@@ -728,6 +728,86 @@ file on disk and preserve original animated formats such as GIF.
 - Icons/text in the app picker use the Android dialog list; desktop-file
   icons are not yet rendered there.
 
+### Wayland mode for normal launches, remembered apps, and session controls — implemented
+
+**Chosen method**
+
+- Per-rootfs **Session display** setting (`SessionDisplayModeStore`):
+  - **X11 (Lorie) · default** preserves existing behavior.
+  - **Wayland (embedded Weston) · experimental** makes new terminal tabs,
+    normal app launches, and desktop launches use the Wayland runtime.
+  - Selectable in Linux system → Settings → Session display. Applies to new
+    launches; existing terminal tabs keep their original environment.
+- **Terminal launches**: both cold `startRuntime()` and subsequent
+  `createTerminalTab()` consult the display mode. In Wayland mode they skip
+  X11 startup, bind the Wayland runtime at `/tmp/udroid-wayland`, and export
+  `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY=wayland-0`, `XDG_SESSION_TYPE=wayland`,
+  `GDK_BACKEND=wayland`, `QT_QPA_PLATFORM=wayland`,
+  `ELECTRON_OZONE_PLATFORM_HINT=wayland`, and `XDG_CURRENT_DESKTOP=UDROID`
+  without `DISPLAY=:0`. Commands typed in the terminal inherit these.
+- **Desktop sessions**: `ProotDesktopLaunchBuilder` and
+  `startDesktopInternal()` accept a Wayland runtime directory. In Wayland
+  mode they skip X11 startup, use the active embedded Wayland session (opened
+  first from the preview), set the Wayland toolkit environment, and report a
+  null X11 display number (UI renders `Wayland display`). X11 mode keeps the
+  original `DISPLAY=:0`/`xcb` behavior.
+- **Normal app launcher**: when the rootfs display mode is Wayland, launching
+  a non-terminal app from the Apps page starts `WaylandSessionActivity` with
+  the selected application as its initial guest instead of launching it on
+  display `:0`. Terminal applications continue to run inside the terminal,
+  now with the Wayland environment. App cards show `Wayland` instead of
+  `Display :0` in Wayland mode.
+- **Manual/imported rootfs discovery**: `InstalledRootfsDiscovery` and the
+  launch builders accept an imported rootfs when it has `etc/os-release`, a
+  guest shell (`/bin/sh` or `/usr/bin/env`), and no in-progress
+  `.udroid-installing` marker. This makes manually extracted systems such as
+  the Debian Trixie Obsidian rootfs selectable for scanning and launching
+  alongside installed rootfs entries.
+- **Remembered Wayland app/command**: `WaylandLaunchStore` records the last
+  launched Wayland application descriptor per rootfs (executable, arguments,
+  working directory, name/id; arguments are Base64-encoded). Starting a new
+  Wayland session restores that guest instead of the diagnostic
+  `weston-simple-shm` client when it still exists; otherwise it falls back to
+  the test client. Custom commands are remembered as `/bin/sh -c <command>`.
+- **Explicit session controls**: the preview header has a **More** menu:
+  - **Restart guest app** — restarts the remembered/current guest without
+    restarting Weston; old guest process group is terminated first.
+  - **Close preview (keep session running)** — finishes the preview Activity
+    while preserving the compositor and guest.
+  - **Stop Wayland session** — stops the guest and compositor, removes
+    `wayland-0`, and returns to the Linux system page. The next preview start
+    creates a fresh compositor and restores the remembered app.
+
+**Probe evidence**
+
+- Setting Alpine to Wayland mode wrote
+  `wayland-session-display.xml` (`mode:proot-alpine-3.22=wayland`).
+- Opening Terminal after the mode change launched PRoot with Wayland
+  environment (`XDG_RUNTIME_DIR=/tmp/udroid-wayland`,
+  `WAYLAND_DISPLAY=wayland-0`, `GDK_BACKEND=wayland`,
+  `QT_QPA_PLATFORM=wayland`) and no `DISPLAY=:0`/X11 socket mount.
+- Launching **Zim Desktop Wiki** from the Apps page in Wayland mode opened
+  `WaylandSessionActivity` as the initial guest; only `python3 /usr/bin/zim`
+  ran (no `weston-simple-shm`), and a fresh compositor started.
+- **Restart guest app** kept compositor PID `26829`, replaced Zim PID
+  `26861` with `26965`, and left exactly one guest process.
+- **Stop Wayland session** returned to `MainActivity`, removed `wayland-0`,
+  and killed the guest; reopening preview started Zim again as the remembered
+  app (PID `27122`) with no test-client fallback.
+- **Close preview** returned to `MainActivity` while preserving compositor
+  `26829` and Zim `27122`; reopening reattached to the same PIDs.
+- Unit tests cover Wayland terminal/desktop environment construction and
+  manual imported-rootfs discovery.
+
+**Known limitations**
+
+- Wayland desktop sessions require an active Wayland preview window and a
+  desktop environment capable of running under the embedded compositor.
+- The app picker still uses text labels rather than desktop icons.
+- Imported rootfs entries remain launchable/selectable but reset source
+  metadata/reset availability stays unavailable unless the original source
+  metadata exists.
+
 ## Remaining work
 
 - Implement Wayland drag-and-drop (`wl_data_device.start_drag` <-> Android
@@ -738,5 +818,3 @@ file on disk and preserve original animated formats such as GIF.
   for this checkpoint were temporary and removed from the source tree.
 - Continue the deferred hardware-acceleration and GPU buffer import work
   separately after this input/IME/clipboard parity milestone.
-- Add a Wayland mode/profile selector to terminal, desktop, and normal
-  application launch flows (beyond the preview app picker).

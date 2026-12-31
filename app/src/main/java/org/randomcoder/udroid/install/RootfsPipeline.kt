@@ -146,6 +146,19 @@ class RootfsInstallationPipeline(
         private val SAFE_NAME = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
         private val SAFE_OPERATION_ID = Regex("[A-Za-z0-9-]{1,64}")
 
+        fun isReady(rootfs: File): Boolean =
+            File(rootfs, READY_MARKER).isFile || isImportedRootfs(rootfs)
+
+        fun isImportedRootfs(rootfs: File): Boolean {
+            if (!rootfs.isDirectory) return false
+            if (File(rootfs, INSTALLING_MARKER).isFile) return false
+            if (!File(rootfs, "etc/os-release").isFile) return false
+            return listOf("/bin/sh", "/usr/bin/env").any { guestPath ->
+                val candidate = File(rootfs, guestPath.removePrefix("/"))
+                candidate.isFile || runCatching { java.nio.file.Files.isSymbolicLink(candidate.toPath()) }.getOrDefault(false)
+            }
+        }
+
         internal fun clearInterruptedInstallation(
             rootfsDirectory: File,
             installationName: String,

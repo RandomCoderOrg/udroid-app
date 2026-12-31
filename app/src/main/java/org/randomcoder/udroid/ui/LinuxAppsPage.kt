@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +57,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.randomcoder.udroid.linuxapps.LinuxApplication
 import org.randomcoder.udroid.linuxapps.LinuxApplicationsState
+import org.randomcoder.udroid.runtime.SessionDisplayMode
+import org.randomcoder.udroid.runtime.SessionDisplayModeStore
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -197,6 +200,11 @@ fun LinuxAppsPage(
                             },
                     )
                 } else {
+                    val displayContext = LocalContext.current
+                    val displayMode =
+                        remember(state.rootfsName) {
+                            SessionDisplayModeStore(displayContext).load(state.rootfsName)
+                        }
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -206,6 +214,7 @@ fun LinuxAppsPage(
                         ) { application ->
                             LinuxApplicationCard(
                                 application = application,
+                                displayMode = displayMode,
                                 onLaunch = { onLaunch(application) },
                                 onPin = { onPin(application) },
                             )
@@ -221,6 +230,7 @@ fun LinuxAppsPage(
 @Composable
 private fun LinuxApplicationCard(
     application: LinuxApplication,
+    displayMode: SessionDisplayMode,
     onLaunch: () -> Unit,
     onPin: () -> Unit,
 ) {
@@ -268,7 +278,12 @@ private fun LinuxApplicationCard(
                         tint = UdroidForest,
                     )
                     Text(
-                        text = if (application.terminal) " Terminal" else " Display :0",
+                        text =
+                            when {
+                                application.terminal -> " Terminal"
+                                displayMode == SessionDisplayMode.WAYLAND -> " Wayland"
+                                else -> " Display :0"
+                            },
                         color = UdroidForest,
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.labelSmall,

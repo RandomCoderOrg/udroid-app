@@ -17,7 +17,7 @@ object ProotWaylandTestLaunchBuilder {
         waylandRuntimeDirectory: File,
         audioEndpoint: AudioEndpoint? = null,
     ): ProotApplicationLaunch {
-        require(File(rootfs, RootfsInstallationPipeline.READY_MARKER).isFile) {
+        require(RootfsInstallationPipeline.isReady(rootfs)) {
             "The selected Linux image is not ready"
         }
         require(waylandRuntimeDirectory.isDirectory) {

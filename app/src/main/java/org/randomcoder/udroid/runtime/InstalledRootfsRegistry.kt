@@ -116,15 +116,24 @@ internal object InstalledRootfsDiscovery {
             .filter(File::isDirectory)
             .mapNotNull { directory ->
                 val marker = File(directory, RootfsInstallationPipeline.READY_MARKER)
-                marker
-                    .takeIf(File::isFile)
-                    ?.let {
+                when {
+                    marker.isFile ->
                         InstalledRootfs(
                             name = directory.name,
                             directory = directory,
                             readyAtEpochMs = marker.lastModified(),
                         )
-                    }
+                    RootfsInstallationPipeline.isImportedRootfs(directory) ->
+                        InstalledRootfs(
+                            name = directory.name,
+                            directory = directory,
+                            readyAtEpochMs =
+                                File(directory, "etc/os-release").lastModified()
+                                    .takeIf { it > 0L }
+                                    ?: directory.lastModified(),
+                        )
+                    else -> null
+                }
             }.sortedWith(
                 compareByDescending<InstalledRootfs> { it.readyAtEpochMs }
                     .thenBy { it.name },
