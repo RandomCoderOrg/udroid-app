@@ -4,6 +4,7 @@ import android.content.Context
 import org.randomcoder.udroid.audio.AudioEndpoint
 import org.randomcoder.udroid.install.ProotRuntime
 import org.randomcoder.udroid.linuxapps.LinuxApplication
+import org.randomcoder.udroid.wayland.WaylandRuntimePaths
 import java.io.File
 
 data class ProotApplicationLaunch(
@@ -18,13 +19,28 @@ object ProotApplicationLaunchBuilder {
         context: Context,
         runtime: ProotRuntime,
         rootfs: File,
-        x11SocketDirectory: File,
+        x11SocketDirectory: File?,
         application: LinuxApplication,
         audioEndpoint: AudioEndpoint? = null,
         launchProfile: ProotLaunchProfile? = null,
+        waylandRuntimeDirectory: File? = null,
     ): ProotApplicationLaunch {
         require(application.executable.isNotBlank()) { "Application executable is empty" }
-        require(x11SocketDirectory.isDirectory) { "The X11 socket directory is unavailable" }
+        require(x11SocketDirectory != null || waylandRuntimeDirectory != null) {
+            "An X11 socket or Wayland runtime directory is required"
+        }
+        if (x11SocketDirectory != null) {
+            require(x11SocketDirectory.isDirectory) { "The X11 socket directory is unavailable" }
+        }
+        if (waylandRuntimeDirectory != null) {
+            require(waylandRuntimeDirectory.isDirectory) {
+                "The Wayland runtime directory is unavailable"
+            }
+            val guestMountTarget = File(rootfs, "tmp/udroid-wayland")
+            check(guestMountTarget.mkdirs() || guestMountTarget.isDirectory) {
+                "Could not create the guest Wayland runtime directory"
+            }
+        }
         val guestHome = if (File(rootfs, "root").isDirectory) "/root" else "/"
         val guestWorkingDirectory =
             application.workingDirectory
@@ -37,8 +53,9 @@ object ProotApplicationLaunchBuilder {
                 profile = ProotMountProfileStore(context).load(rootfs.name),
                 sessionMounts =
                     ProotMountResolver.sessionMounts(
-                        x11SocketDirectory = x11SocketDirectory.absolutePath,
+                        x11SocketDirectory = x11SocketDirectory?.absolutePath,
                         audioAuthDirectory = audioEndpoint?.hostAuthDirectory?.absolutePath,
+                        waylandRuntimeDirectory = waylandRuntimeDirectory?.absolutePath,
                     ),
             )
         val environmentProfile = ProotEnvironmentProfileStore(context).load(rootfs.name)
@@ -57,7 +74,8 @@ object ProotApplicationLaunchBuilder {
             buildArguments(
                 prootPath = runtime.executable.absolutePath,
                 rootfsPath = ProotPathContract.rootfsPath(context, rootfs),
-                x11SocketDirectory = x11SocketDirectory.absolutePath,
+                x11SocketDirectory = x11SocketDirectory?.absolutePath,
+                waylandRuntimeDirectory = waylandRuntimeDirectory?.absolutePath,
                 guestHome = guestHome,
                 guestWorkingDirectory = guestWorkingDirectory,
                 applicationArguments =
@@ -103,16 +121,21 @@ object ProotApplicationLaunchBuilder {
     internal fun buildArguments(
         prootPath: String,
         rootfsPath: String,
-        x11SocketDirectory: String,
+        x11SocketDirectory: String? = null,
         guestHome: String,
         guestWorkingDirectory: String,
         applicationArguments: List<String>,
         audioAuthDirectory: String? = null,
         launchProfile: ProotLaunchProfile? = null,
+        waylandRuntimeDirectory: String? = null,
         compatibility: ProotCompatibilityConfiguration = ProotCompatibilityConfiguration(),
         additionalProotArguments: List<String> = emptyList(),
         mounts: List<ResolvedProotMount> =
-            ProotMountResolver.defaults(x11SocketDirectory, audioAuthDirectory),
+            ProotMountResolver.defaults(
+                x11SocketDirectory,
+                audioAuthDirectory,
+                waylandRuntimeDirectory,
+            ),
         guestEnvironment: List<String> = ProotEnvironmentResolver.resolve(),
         managedEnvironment: List<String> = emptyList(),
         backend: RootfsExecutionBackend = RootfsExecutionBackend.PROOT,
@@ -120,6 +143,9 @@ object ProotApplicationLaunchBuilder {
         launchOptions: RootfsLaunchOptions = RootfsLaunchOptions(),
     ): List<String> {
         require(applicationArguments.isNotEmpty())
+        require(x11SocketDirectory != null || waylandRuntimeDirectory != null) {
+            "An X11 socket or Wayland runtime directory is required"
+        }
         return buildList {
             val guestVariables = buildList {
                 add("HOME=$guestHome")
@@ -127,14 +153,23 @@ object ProotApplicationLaunchBuilder {
                 add("LOGNAME=root")
                 add("SHELL=/bin/sh")
                 addAll(guestEnvironment)
-                add("DISPLAY=:0")
                 if (audioAuthDirectory != null) {
                     add("PULSE_SERVER=${AudioEndpoint.GUEST_SERVER}")
                     add("PULSE_COOKIE=${AudioEndpoint.GUEST_AUTH_DIRECTORY}/${AudioEndpoint.COOKIE_NAME}")
                 }
                 add("XDG_CURRENT_DESKTOP=UDROID")
-                add("GDK_BACKEND=x11")
-                add("QT_QPA_PLATFORM=xcb")
+                if (waylandRuntimeDirectory != null) {
+                    add("XDG_RUNTIME_DIR=/tmp/udroid-wayland")
+                    add("WAYLAND_DISPLAY=${WaylandRuntimePaths.SOCKET_NAME}")
+                    add("XDG_SESSION_TYPE=wayland")
+                    add("GDK_BACKEND=wayland")
+                    add("QT_QPA_PLATFORM=wayland")
+                    add("ELECTRON_OZONE_PLATFORM_HINT=wayland")
+                } else {
+                    add("DISPLAY=:0")
+                    add("GDK_BACKEND=x11")
+                    add("QT_QPA_PLATFORM=xcb")
+                }
             }
             val overriddenCommand =
                 ProotEnvironmentResolver.applyManagedOverrides(

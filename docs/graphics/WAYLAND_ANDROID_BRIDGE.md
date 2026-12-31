@@ -668,6 +668,63 @@ file on disk and preserve original animated formats such as GIF.
 - Guests may briefly queue old-size buffers during rotation; kiosk shell
   reconfigures them when the new size arrives.
 
+### Wayland application launching — implemented
+
+**Chosen method**
+
+- `WaylandSessionActivity` header now has an **Apps** button. It scans
+  `.desktop` files from the active rootfs with `DesktopApplicationScanner` and
+  shows:
+  - installed applications (including `OnlyShowIn=UDROID`/normal entries),
+  - a `Weston test client` entry when `weston-simple-shm` exists,
+  - a **Custom command…** entry that runs an arbitrary command through
+    `/bin/sh -c` inside the rootfs.
+- `RuntimeSupervisorService.launchWaylandApplication()` launches the selected
+  app on the embedded Wayland display without starting X11:
+  - creates the PRoot launch with `ProotApplicationLaunchBuilder.create(...,
+    x11SocketDirectory = null, waylandRuntimeDirectory = sessionDir)`;
+  - mounts `files/runtime/wayland` at `/tmp/udroid-wayland` and exports
+    `XDG_RUNTIME_DIR=/tmp/udroid-wayland`, `WAYLAND_DISPLAY=wayland-0`,
+    `XDG_SESSION_TYPE=wayland`, `GDK_BACKEND=wayland`,
+    `QT_QPA_PLATFORM=wayland`, and
+    `ELECTRON_OZONE_PLATFORM_HINT=wayland` (while leaving `DISPLAY` unset);
+  - allows relative `Exec=` commands from `.desktop` files, resolving them
+    through the guest `PATH` (same behavior as the X11 app launcher).
+- Guest process switching is now managed with the same `setsid` + host-PID
+  file pattern used for X11 apps. Each launch publishes its host PID, starts
+  under `wrapWithPidFile()`, and the previous Wayland guest is terminated with
+  a process-group `SIGKILL` (`Os.kill(-hostPid, SIGKILL)`) plus
+  `Process.destroyForcibly()`. This prevents orphaned PRoot clients when
+  switching apps or closing the session.
+- Session reuse (`activeWaylandRootfsName`) keeps the selected app alive across
+  backgrounding, and explicit Back/finish stops the current guest process and
+  compositor.
+
+**Probe evidence**
+
+- Alpine Wayland preview `Apps` dialog listed `Zim Desktop Wiki` and
+  `Weston test client` (plus `Custom command…`).
+- Selecting `Zim Desktop Wiki` launched `/usr/bin/python3 /usr/bin/zim` inside
+  PRoot with the Wayland environment and `/tmp/udroid-wayland` mount; the
+  previous `weston-simple-shm` process was terminated.
+- Selecting `Weston test client` again terminated the Zim process and replaced
+  it with a fresh `weston-simple-shm` (`PID 20921`), leaving only one Wayland
+  guest alive.
+- The custom command dialog launched `/usr/bin/weston-simple-shm` inside
+  `/bin/sh -c`; the previous test client (`20921`) was replaced by the new
+  guest (`21278`). An earlier attempt with a relative `.desktop` executable
+  confirmed that relative commands now launch via guest `PATH`.
+- Switching guest apps and explicit Back/finish no longer leaves orphaned
+  PRoot processes.
+
+**Known limitations**
+
+- App launching is wired into the Wayland preview header; the normal
+  X11-default terminal/desktop/app launch profiles still need a user-facing
+  Wayland mode selector for rootfs-wide launch defaults.
+- Icons/text in the app picker use the Android dialog list; desktop-file
+  icons are not yet rendered there.
+
 ## Remaining work
 
 - Implement Wayland drag-and-drop (`wl_data_device.start_drag` <-> Android
@@ -678,3 +735,5 @@ file on disk and preserve original animated formats such as GIF.
   for this checkpoint were temporary and removed from the source tree.
 - Continue the deferred hardware-acceleration and GPU buffer import work
   separately after this input/IME/clipboard parity milestone.
+- Add a Wayland mode/profile selector to terminal, desktop, and normal
+  application launch flows (beyond the preview app picker).

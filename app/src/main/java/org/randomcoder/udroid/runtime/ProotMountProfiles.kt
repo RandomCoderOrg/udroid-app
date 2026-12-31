@@ -345,10 +345,12 @@ object ProotMountResolver {
     fun defaults(
         x11SocketDirectory: String? = null,
         audioAuthDirectory: String? = null,
+        waylandRuntimeDirectory: String? = null,
     ): List<ResolvedProotMount> =
         resolve(
             profile = ProotMountProfile(),
-            sessionMounts = sessionMounts(x11SocketDirectory, audioAuthDirectory),
+            sessionMounts =
+                sessionMounts(x11SocketDirectory, audioAuthDirectory, waylandRuntimeDirectory),
         )
 
     fun sessionMounts(

@@ -41,6 +41,32 @@ class ProotApplicationLaunchTest {
     }
 
     @Test
+    fun buildsWaylandApplicationEnvironmentWithoutX11() {
+        val arguments =
+            ProotApplicationLaunchBuilder.buildArguments(
+                prootPath = "/data/proot",
+                rootfsPath = "/data/rootfs",
+                x11SocketDirectory = null,
+                waylandRuntimeDirectory = "/data/wayland",
+                guestHome = "/root",
+                guestWorkingDirectory = "/root",
+                applicationArguments = listOf("/usr/bin/demo", "--flag"),
+            )
+
+        assertTrue(arguments.contains("XDG_RUNTIME_DIR=/tmp/udroid-wayland"))
+        assertTrue(arguments.contains("WAYLAND_DISPLAY=wayland-0"))
+        assertTrue(arguments.contains("XDG_SESSION_TYPE=wayland"))
+        assertTrue(arguments.contains("GDK_BACKEND=wayland"))
+        assertTrue(arguments.contains("QT_QPA_PLATFORM=wayland"))
+        assertTrue(arguments.contains("ELECTRON_OZONE_PLATFORM_HINT=wayland"))
+        assertTrue(arguments.contains("/data/wayland:/tmp/udroid-wayland"))
+        assertFalse(arguments.contains("DISPLAY=:0"))
+        assertFalse(arguments.contains("GDK_BACKEND=x11"))
+        assertFalse(arguments.contains("QT_QPA_PLATFORM=xcb"))
+        assertEquals(listOf("/usr/bin/demo", "--flag"), arguments.takeLast(2))
+    }
+
+    @Test
     fun appliesAnOptionalProfileOnlyToTheSelectedCommand() {
         val profile =
             object : ProotLaunchProfile {

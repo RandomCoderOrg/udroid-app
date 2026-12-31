@@ -60,6 +60,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 class RuntimeSupervisorService : Service() {
@@ -85,7 +86,8 @@ class RuntimeSupervisorService : Service() {
     private val applicationExecutor = Executors.newCachedThreadPool()
     private val x11Controller by lazy { X11ServerController(this, app.journal) }
     private val waylandController by lazy { WaylandServerController(this, app.journal) }
-    private val waylandProcess = AtomicReference<Process?>(null)
+    private val waylandGuest = AtomicReference<WaylandGuestProcess?>(null)
+    private val waylandLaunchGeneration = AtomicLong(0L)
     private var activeWaylandRootfsName: String? = null
     private val audioConfigurationStore by lazy { AudioConfigurationStore(this) }
     private val desktopConfigurationStore by lazy { DesktopConfigurationStore(this) }
@@ -886,9 +888,154 @@ class RuntimeSupervisorService : Service() {
     }
 
     private fun stopWaylandGuestProcess() {
-        waylandProcess.getAndSet(null)?.let { process ->
-            runCatching { process.destroy() }
-            if (process.isAlive) runCatching { process.destroyForcibly() }
+        waylandLaunchGeneration.incrementAndGet()
+        waylandGuest.getAndSet(null)?.let(::terminateWaylandGuest)
+    }
+
+    private fun terminateWaylandGuest(guest: WaylandGuestProcess) {
+        runCatching { Os.kill(-guest.hostPid, OsConstants.SIGKILL) }
+            .onFailure { error ->
+                if ((error as? ErrnoException)?.errno != OsConstants.ESRCH) {
+                    Log.w("uDroidRuntime", "Could not signal Wayland guest ${guest.hostPid}", error)
+                }
+            }
+        runCatching { guest.process.destroyForcibly() }
+    }
+
+    private fun startWaylandGuestProcess(
+        launch: ProotApplicationLaunch,
+        launchId: Long,
+    ): Process {
+        val pidFile = File.createTempFile("wayland-guest-", ".pid", cacheDir)
+        val process =
+            try {
+                ProcessBuilder(wrapWithPidFile(launch.command, pidFile))
+                    .directory(launch.workingDirectory)
+                    .redirectErrorStream(true)
+                    .apply {
+                        environment().clear()
+                        environment().putAll(launch.environment)
+                    }.start()
+            } catch (error: Throwable) {
+                pidFile.delete()
+                throw error
+            }
+        try {
+            val hostPid =
+                awaitHostPid(pidFile) ?: error("Wayland guest did not publish its host PID")
+            if (launchId != waylandLaunchGeneration.get()) {
+                runCatching { Os.kill(-hostPid, OsConstants.SIGKILL) }
+                process.destroyForcibly()
+                throw IllegalStateException("Wayland app launch was superseded")
+            }
+            waylandGuest.getAndSet(WaylandGuestProcess(process, hostPid))?.let(::terminateWaylandGuest)
+            return process
+        } finally {
+            pidFile.delete()
+        }
+    }
+
+    fun launchWaylandApplication(
+        rootfsName: String,
+        application: LinuxApplication,
+        callback: (Result<Unit>) -> Unit,
+    ) {
+        val snapshot = app.runtimeState.current()
+        if (snapshot.phase != RuntimePhase.RUNNING ||
+            terminalTabs.mostRecent(rootfsName) { it.isRunning } == null
+        ) {
+            callback(
+                Result.failure(
+                    IllegalStateException("Start $rootfsName before launching an app in Wayland"),
+                ),
+            )
+            return
+        }
+        val rootfs =
+            runCatching { app.rootfsRegistry.directoryFor(rootfsName) }.getOrElse {
+                callback(Result.failure(it))
+                return
+            }
+        val runtimeDirectory = waylandController.activeRuntimeDirectory()
+        if (runtimeDirectory == null) {
+            callback(
+                Result.failure(
+                    IllegalStateException("Open the Wayland preview before launching an app"),
+                ),
+            )
+            return
+        }
+        val launchId = waylandLaunchGeneration.incrementAndGet()
+        applicationExecutor.execute {
+            val result =
+                runCatching {
+                    val launch =
+                        ProotApplicationLaunchBuilder.create(
+                            context = this,
+                            runtime = ProotRuntimeInstaller.install(this),
+                            rootfs = rootfs,
+                            x11SocketDirectory = null,
+                            application = application,
+                            audioEndpoint = audioController.endpoint(),
+                            launchProfile = null,
+                            waylandRuntimeDirectory = runtimeDirectory,
+                        )
+                    if (launchId != waylandLaunchGeneration.get()) {
+                        throw IllegalStateException("Wayland app launch was superseded")
+                    }
+                    if (waylandController.activeRuntimeDirectory()?.absolutePath !=
+                        runtimeDirectory.absolutePath
+                    ) {
+                        throw IllegalStateException("Wayland preview is no longer running")
+                    }
+                    app.journal.appendCommand(
+                        component = "wayland",
+                        command = launch.command,
+                        bootId = snapshot.bootId,
+                        fields =
+                            mapOf(
+                                "rootfs" to rootfs.name,
+                                "desktop_id" to application.id,
+                            ),
+                    )
+                    val process = startWaylandGuestProcess(launch, launchId)
+                    app.journal.append(
+                        component = "wayland",
+                        severity = "info",
+                        event = "client_launched",
+                        message = "Launched ${application.name} on the embedded Wayland display",
+                        bootId = snapshot.bootId,
+                        fields =
+                            mapOf(
+                                "rootfs" to rootfs.name,
+                                "desktop_id" to application.id,
+                            ),
+                    )
+                    drainWaylandClientOutput(process, rootfs)
+                }
+            mainHandler.post { callback(result) }
+        }
+    }
+
+    private fun drainWaylandClientOutput(
+        process: Process,
+        rootfs: File,
+    ) {
+        applicationExecutor.execute {
+            runCatching {
+                process.inputStream.bufferedReader().useLines { lines ->
+                    lines.take(MAX_APP_OUTPUT_LINES).forEach { line ->
+                        app.journal.append(
+                            component = "wayland",
+                            severity = "debug",
+                            event = "client_output",
+                            message = line.take(MAX_APP_OUTPUT_CHARS),
+                            bootId = app.runtimeState.current().bootId,
+                            fields = mapOf("rootfs" to rootfs.name),
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -896,7 +1043,9 @@ class RuntimeSupervisorService : Service() {
         rootfs: File,
         runtimeDirectory: File,
     ) {
+        val launchId = waylandLaunchGeneration.incrementAndGet()
         applicationExecutor.execute {
+            if (launchId != waylandLaunchGeneration.get()) return@execute
             val launch =
                 runCatching {
                     ProotWaylandTestLaunchBuilder.create(
@@ -918,21 +1067,14 @@ class RuntimeSupervisorService : Service() {
                     return@execute
                 }
             runCatching {
+                if (launchId != waylandLaunchGeneration.get()) return@runCatching
                 app.journal.appendCommand(
                     component = "wayland",
                     command = launch.command,
                     bootId = app.runtimeState.current().bootId,
                     fields = mapOf("rootfs" to rootfs.name),
                 )
-                val process =
-                    ProcessBuilder(launch.command)
-                        .directory(launch.workingDirectory)
-                        .redirectErrorStream(true)
-                        .apply {
-                            environment().clear()
-                            environment().putAll(launch.environment)
-                        }.start()
-                waylandProcess.getAndSet(process)?.let { old -> runCatching { old.destroyForcibly() } }
+                val process = startWaylandGuestProcess(launch, launchId)
                 app.journal.append(
                     component = "wayland",
                     severity = "info",
@@ -941,21 +1083,7 @@ class RuntimeSupervisorService : Service() {
                     bootId = app.runtimeState.current().bootId,
                     fields = mapOf("rootfs" to rootfs.name),
                 )
-                applicationExecutor.execute {
-                    runCatching {
-                        process.inputStream.bufferedReader().useLines { lines ->
-                            lines.take(MAX_APP_OUTPUT_LINES).forEach { line ->
-                                app.journal.append(
-                                    component = "wayland",
-                                    severity = "debug",
-                                    event = "client_output",
-                                    message = line.take(MAX_APP_OUTPUT_CHARS),
-                                    bootId = app.runtimeState.current().bootId,
-                                )
-                            }
-                        }
-                    }
-                }
+                drainWaylandClientOutput(process, rootfs)
             }.onFailure { error ->
                 app.journal.append(
                     component = "wayland",
@@ -2685,6 +2813,8 @@ class RuntimeSupervisorService : Service() {
     }
 
     private data class OwnedApplication(val process: Process, val sessionId: Int)
+
+    private data class WaylandGuestProcess(val process: Process, val hostPid: Int)
 
     private data class DesktopLaunchRequest(
         val rootfsName: String,

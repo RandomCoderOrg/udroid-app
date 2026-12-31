@@ -1,5 +1,6 @@
 package org.randomcoder.udroid.ui
 
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -20,11 +21,14 @@ import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import org.randomcoder.udroid.linuxapps.DesktopApplicationScanner
+import org.randomcoder.udroid.linuxapps.LinuxApplication
 import org.randomcoder.udroid.runtime.InstalledRootfsResolver
 import org.randomcoder.udroid.runtime.RuntimeSupervisorService
 import org.randomcoder.udroid.wayland.WaylandDisplayView
@@ -36,6 +40,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private lateinit var displayView: WaylandDisplayView
     private lateinit var statusView: TextView
     private lateinit var modeButton: Button
+    private lateinit var appsButton: Button
     private lateinit var keysButton: Button
     private lateinit var cursorView: WaylandCursorOverlayView
     private var cursorSize = 0
@@ -51,6 +56,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private var waylandRuntimePath: String = ""
     private var lastClipboardSignature: Int? = null
     private var suppressClipboardUntil = 0L
+    private var applicationsLoading = false
 
     private var pointerOverlayX = 0.0
     private var pointerOverlayY = 0.0
@@ -76,6 +82,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
             override fun onServiceDisconnected(name: ComponentName) {
                 runtimeService = null
                 waylandReady = false
+                if (::appsButton.isInitialized) appsButton.isEnabled = false
             }
         }
 
@@ -136,6 +143,19 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                 setPadding(dp(6), dp(3), dp(6), dp(3))
                 setOnClickListener { cycleTouchMode() }
             }
+        appsButton =
+            Button(this).apply {
+                isAllCaps = false
+                text = "Apps"
+                isEnabled = false
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(6), dp(3), dp(6), dp(3))
+                setOnClickListener { showWaylandApps() }
+            }
         keysButton =
             Button(this).apply {
                 isAllCaps = false
@@ -157,6 +177,13 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         )
         header.addView(
             modeButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        header.addView(
+            appsButton,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -465,6 +492,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         runtimeService = null
         startRequested = false
         waylandReady = false
+        if (::appsButton.isInitialized) appsButton.isEnabled = false
         pointerPositionVisible = false
         updateCursorOverlay()
         super.onStop()
@@ -852,6 +880,136 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         return hash
     }
 
+    private fun showWaylandApps() {
+        if (!waylandReady || applicationsLoading) return
+        val rootfs =
+            runCatching { InstalledRootfsResolver.resolve(this, rootfsName) }.getOrNull()
+        if (rootfs == null) {
+            statusView.text = "Linux system $rootfsName is unavailable"
+            return
+        }
+        applicationsLoading = true
+        appsButton.isEnabled = false
+        Thread(
+                {
+                    val result = runCatching { DesktopApplicationScanner().scan(rootfs) }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        applicationsLoading = false
+                        appsButton.isEnabled = waylandReady
+                        result.fold(
+                            onSuccess = { scan -> showWaylandAppPicker(scan.applications, rootfs) },
+                            onFailure = { error ->
+                                statusView.text =
+                                    error.message ?: "Could not scan applications in $rootfsName"
+                            },
+                        )
+                    }
+                },
+                "wayland-app-scan",
+            )
+            .start()
+    }
+
+    private fun showWaylandAppPicker(
+        applications: List<LinuxApplication>,
+        rootfs: File,
+    ) {
+        val entries = applications.toMutableList()
+        testClientApplication(rootfs)?.let(entries::add)
+        val builder =
+            AlertDialog.Builder(this)
+                .setNeutralButton("Custom command…") { _, _ -> showWaylandCommandDialog() }
+                .setNegativeButton("Cancel", null)
+        if (entries.isNotEmpty()) {
+            val labels = entries.map { it.name }.toTypedArray()
+            builder
+                .setTitle("Launch in Wayland")
+                .setItems(labels) { _, which -> launchWaylandApplication(entries[which]) }
+        } else {
+            builder
+                .setTitle("Launch in Wayland")
+                .setMessage("No .desktop applications were found in $rootfsName.")
+        }
+        builder.show()
+    }
+
+    private fun testClientApplication(rootfs: File): LinuxApplication? {
+        val executable =
+            listOf("/usr/bin/weston-simple-shm", "/usr/local/bin/weston-simple-shm")
+                .firstOrNull { File(rootfs, it.removePrefix("/")).isFile }
+                ?: return null
+        return LinuxApplication(
+            id = "udroid-wayland-test-client",
+            name = "Weston test client",
+            genericName = null,
+            comment = "Embedded Wayland diagnostic SHM client",
+            executable = executable,
+            arguments = emptyList(),
+            iconName = null,
+            iconPath = null,
+            desktopFilePath = "",
+            desktopFileGuestPath = "",
+            workingDirectory = "/root",
+            categories = emptyList(),
+            terminal = false,
+        )
+    }
+
+    private fun showWaylandCommandDialog() {
+        val input =
+            EditText(this).apply {
+                hint = "Command (run with /bin/sh -c)"
+                setSingleLine(false)
+            }
+        AlertDialog.Builder(this)
+            .setTitle("Run Wayland command")
+            .setView(input)
+            .setPositiveButton("Run") { _, _ ->
+                val command = input.text?.toString()?.trim().orEmpty()
+                if (command.isNotEmpty()) {
+                    launchWaylandApplication(
+                        LinuxApplication(
+                            id = "udroid-wayland-command",
+                            name = "Command",
+                            genericName = null,
+                            comment = null,
+                            executable = "/bin/sh",
+                            arguments = listOf("-c", command),
+                            iconName = null,
+                            iconPath = null,
+                            desktopFilePath = "",
+                            desktopFileGuestPath = "",
+                            workingDirectory = "/root",
+                            categories = emptyList(),
+                            terminal = false,
+                        ),
+                    )
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun launchWaylandApplication(application: LinuxApplication) {
+        val service = runtimeService
+        if (service == null || !waylandReady) return
+        statusView.text = "Launching ${application.name}…"
+        service.launchWaylandApplication(rootfsName, application) { result ->
+            runOnUiThread {
+                result.fold(
+                    onSuccess = {
+                        updateStatusText()
+                        displayView.requestFocus()
+                    },
+                    onFailure = { error ->
+                        statusView.text = error.message ?: "Could not launch ${application.name}"
+                    },
+                )
+            }
+        }
+    }
+
     private fun ensureStarted() {
         if (startRequested) return
         val service = runtimeService ?: return
@@ -863,6 +1021,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                     onSuccess = { directory ->
                         waylandReady = true
                         waylandRuntimePath = directory.absolutePath
+                        appsButton.isEnabled = true
                         updateStatusText()
                         pushAndroidClipboard()
                         displayView.requestFocus()
@@ -870,6 +1029,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                     onFailure = { error ->
                         startRequested = false
                         waylandReady = false
+                        appsButton.isEnabled = false
                         statusView.text = error.message ?: "Could not start Wayland preview"
                     },
                 )
