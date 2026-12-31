@@ -34,7 +34,7 @@ Wayland session:
   (`commitContent`) for images/GIFs
 - rich clipboard copy/paste (plain text, HTML, URI list, images) in both
   directions, plus primary selection
-- Android `DragEvent` drops into guest clients (plain/HTML/URI/image offers)
+- Android `DragEvent` drops into guest clients (plain/HTML/URI/file/image offers)
 - cursor shape requests and client cursor visibility arbitration
 - logical display resize/rotation without killing the compositor, and
   attach/detach/reattach of the Android `Surface`
@@ -83,7 +83,7 @@ Not in this checkpoint:
 | Text input / IME | `zwp_text_input_v3` (manager v2) + v1 | Android `InputConnection`, `EditorInfo`, `InputMethodManager` | Implemented; preedit hints/cursor, UTF-8 delete, actions, panel hints |
 | Rich clipboard | `wl_data_device` selection | `ClipboardManager`/`ClipData`; plain, HTML, URI list, image | Implemented both directions; async pipe capture; media via app cache + shared `/tmp/udroid-wayland/clipboard` URI files |
 | Primary selection | `zwp_primary_selection_unstable_v1` | Keyboard-focus offer delivery; mirrors Android clipboard into guest PRIMARY, keeps guest PRIMARY guest-local | Implemented in `tools/wayland-embed/primary_selection.c` |
-| Android->guest drag and drop | `wl_data_device`/`wl_data_source` offer + `wl_data_offer` receive | Android `DragEvent` text/HTML/URI/image payloads; host source visible to guest clients | Implemented in `tools/wayland-embed/backends/weston/drag.c`; guest->Android drags pending |
+| Android->guest drag and drop | `wl_data_device`/`wl_data_source` offer + `wl_data_offer` receive | Android `DragEvent` text/HTML/URI/file/image payloads; host source visible to guest clients | Implemented in `tools/wayland-embed/backends/weston/drag.c`; guest->Android drags pending |
 | Dynamic resize/rotation | `wl_output` mode + `weston_output_mode_set_native` | `Surface` size change -> output mode switch, Pixman renderbuffer recreate | Implemented; compositor PID survives rotation |
 | Surface detach/reattach | Android `Surface` lifecycle | `surfaceDestroyed` detaches `ANativeWindow`; `surfaceCreated/Changed` reattaches and resizes | Implemented in earlier checkpoint |
 
@@ -534,12 +534,18 @@ file on disk and preserve original animated formats such as GIF.
 - `WaylandDisplayView` now registers an Android `OnDragListener`; the reusable
   host library exposes drag-started/entered/location/drop/exited/ended
   callbacks on `WaylandEventListener`.
-- `WaylandSessionActivity` accepts plain text, HTML, URI-list, and image MIME
-  types (also advertising `text/plain;charset=utf-8` and
-  `text/html;charset=utf-8` aliases when applicable). On `ACTION_DROP` it
-  requests temporary cross-app URI permissions, copies/stages the `ClipData`,
-  and sends the same plain/HTML/URI+image payload shape as the clipboard
-  bridge.
+- `WaylandSessionActivity` accepts any Android drag while the preview is
+  ready. It advertises `text/uri-list` for all drags (because file managers
+  may report only a concrete MIME such as `text/plain`), concrete image MIMEs
+  when offered, and `text/plain`/`text/html` plus UTF-8 charset aliases when
+  applicable.
+- On `ACTION_DROP` it requests temporary cross-app URI permissions, reads
+  plain/HTML content, and copies **every** `ClipData` URI item (not just
+  images) into the shared guest-visible directory as sanitized
+  `drag-<index>-<display-name>` files. The URI list sent to the guest is
+  rewritten to `file:///tmp/udroid-wayland/clipboard/drag-...`; images also
+  carry raw image bytes and a PNG first-frame fallback. Multi-file drops are
+  supported.
 - New host protocol messages (`MESSAGE_DRAG_BEGIN/MOVE/DROP/CANCEL` ->
   `nativeDragBegin/Move/Drop/Cancel`) cross the `:wayland` service boundary.
   `uwayland_backend_ops` now has `drag_begin/move/drop/cancel` hooks; Weston
@@ -565,6 +571,13 @@ file on disk and preserve original animated formats such as GIF.
   drop inserted the probe text into `Vault/Welcome.md` (guest file content
   verified through the app rootfs). The probe receiver was temporary and is
   not part of the source tree.
+- Cross-app verification used Samsung My Files in pop-up view dragging a
+  `.txt` file into the floating uDroid Wayland preview. Samsung advertised
+  `ClipDescription` mimes `[text/plain]` with label `selectedUri` and a
+  `content://media/external/file/...` item typed `text/plain`; the host staged
+  it as `drag-0-openssl-pkgs.txt` (and similarly `drag-0-pkg-kde.txt`,
+  `drag-0-pkg-games.txt`), advertised `text/uri-list`, and the guest accepted
+  the rewritten file URI and the drop completed successfully in Obsidian.
 
 **Known limitations**
 
@@ -572,7 +585,10 @@ file on disk and preserve original animated formats such as GIF.
   `wl_data_device.start_drag` to Android targets and guest drag icon surfaces
   are not implemented; Android supplies no payload until `ACTION_DROP`, so
   Android drag data cannot be prefetched before the drop (the host queues
-  guest prefetch pipe requests and flushes them at drop).
+  guest prefetch pipe requests and flushes them at drop). File-manager drops
+  expose staged files through `text/uri-list`; raw bytes for arbitrary file
+  MIME types are not additionally offered (images offer their raw image MIME
+  plus the URI file).
 - Guest URI-list `file://` entries are imported for image files (so media
   preserves original bytes/animation); arbitrary non-image guest files are not
   yet translated into Android storage URIs. Plain/HTML clipboard content

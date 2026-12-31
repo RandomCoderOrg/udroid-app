@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.Surface
@@ -416,19 +417,9 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                     val offered =
                         (0 until description.mimeTypeCount)
                             .mapNotNull { description.getMimeType(it) }
-                            .filter { mime ->
-                                mime.equals("text/plain", ignoreCase = true) ||
-                                    mime.startsWith("text/plain;", ignoreCase = true) ||
-                                    mime.equals("text/html", ignoreCase = true) ||
-                                    mime.startsWith("text/html;", ignoreCase = true) ||
-                                    mime.equals("text/uri-list", ignoreCase = true) ||
-                                    mime.startsWith("image/", ignoreCase = true)
-                            }
                             .distinct()
-                    if (offered.isEmpty()) return false
                     val mimes =
                         buildSet {
-                            addAll(offered)
                             if (offered.any { it.startsWith("text/plain", ignoreCase = true) }) {
                                 add("text/plain")
                                 add("text/plain;charset=utf-8")
@@ -437,6 +428,13 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                                 add("text/html")
                                 add("text/html;charset=utf-8")
                             }
+                            offered
+                                .filter { it.startsWith("image/", ignoreCase = true) }
+                                .forEach(::add)
+                            // File-manager drags provide URIs regardless of their
+                            // concrete MIME type; always offer a rewritten guest
+                            // file URI once the host stages the dropped content.
+                            add("text/uri-list")
                         }
                     dragMimeList = mimes.joinToString("\n")
                     dragDropped = false
@@ -788,38 +786,107 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private fun clearSharedDragMedia() {
         sharedClipboardDirectory()
             .listFiles()
-            ?.filter { it.name.startsWith("drag.") }
+            ?.filter { it.name.startsWith("drag.") || it.name.startsWith("drag-") }
             ?.forEach { runCatching { it.deleteRecursively() } }
+    }
+
+    private fun guestFileUri(name: String): String =
+        "file://" + Uri.encode("${WaylandRuntimePaths.GUEST_CLIPBOARD_DIRECTORY}/$name", "/")
+
+    private fun dragFileName(uri: Uri, index: Int, mime: String?): String {
+        var displayName: String? = null
+        if (uri.scheme.equals("content", ignoreCase = true)) {
+            runCatching {
+                contentResolver
+                    .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (column >= 0) displayName = cursor.getString(column)
+                        }
+                    }
+            }
+        }
+        if (displayName.isNullOrBlank()) {
+            displayName = uri.lastPathSegment?.substringAfterLast('/')
+        }
+        var name =
+            displayName
+                .orEmpty()
+                .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+                .trim('.', '_')
+                .take(80)
+                .ifBlank { "file" }
+        if (!name.contains('.')) {
+            val extension = WaylandClipboardProvider.extensionForMime(mime.orEmpty())
+            if (extension.isNotBlank() && extension != "bin") name = "$name.$extension"
+        }
+        return "drag-$index-$name"
     }
 
     private fun buildDragPayload(clipData: ClipData): DragPayload? {
         clearSharedDragMedia()
-        val content = readClipData(clipData, "drag")
-        if (content.isEmpty()) return null
-        val staged =
-            stageMedia(
-                baseName = "drag",
-                sourcePath = content.imagePath,
-                mime = content.imageMime,
-                fallbackSourcePath = null,
-                fallbackMime = null,
-            )
-        val uris =
-            buildList {
-                staged?.let { add(it.guestFileUri) }
-                content.uriList
-                    ?.split(Regex("\\s+"))
-                    ?.filter { it.isNotBlank() && !it.startsWith("#") }
-                    ?.forEach { add(it) }
+        val directory = sharedClipboardDirectory()
+        var plain: String? = null
+        var html: String? = null
+        var imagePath: String? = null
+        var imageMime: String? = null
+        var fallbackImagePath: String? = null
+        var fallbackImageMime: String? = null
+        val guestUris = mutableListOf<String>()
+        val seenUris = mutableSetOf<String>()
+        for (i in 0 until clipData.itemCount) {
+            val item = clipData.getItemAt(i)
+            if (html.isNullOrEmpty()) {
+                item.htmlText?.takeIf { it.isNotEmpty() }?.let { html = it }
             }
+            val uri = item.uri
+            if (plain.isNullOrEmpty()) {
+                val text = item.text?.toString()?.takeIf { it.isNotEmpty() }
+                if (text != null && (uri == null || text != uri.toString())) {
+                    plain = text
+                } else if (uri == null && item.intent == null) {
+                    val coerced = runCatching { item.coerceToText(this)?.toString() }.getOrNull()
+                    if (!coerced.isNullOrEmpty()) plain = coerced
+                }
+            }
+            if (uri == null) continue
+            val mime =
+                runCatching { contentResolver.getType(uri) }.getOrNull()?.takeIf { it.isNotBlank() }
+            val fileName = dragFileName(uri, i, mime)
+            val destination = File(directory, fileName)
+            if (!copyUriToFile(uri, destination)) continue
+            val guestUri = guestFileUri(fileName)
+            if (seenUris.add(guestUri)) guestUris.add(guestUri)
+            if (imagePath == null && mime != null && mime.startsWith("image/", ignoreCase = true)) {
+                imagePath = destination.absolutePath
+                imageMime = mime
+                if (!mime.equals("image/png", ignoreCase = true)) {
+                    val fallback = File(directory, "drag-$i-fallback.png")
+                    if (createPngFallback(destination, fallback)) {
+                        fallbackImagePath = fallback.absolutePath
+                        fallbackImageMime = "image/png"
+                    }
+                }
+            }
+        }
+        val uriList = guestUris.takeIf { it.isNotEmpty() }?.joinToString("\r\n")
+        if (plain.isNullOrEmpty() &&
+            html.isNullOrEmpty() &&
+            uriList == null &&
+            imagePath == null &&
+            fallbackImagePath == null
+        ) {
+            return null
+        }
         return DragPayload(
-            plain = content.plain,
-            html = content.html,
-            uriList = uris.takeIf { it.isNotEmpty() }?.joinToString("\r\n"),
-            imagePath = staged?.imagePath ?: content.imagePath,
-            imageMime = staged?.imageMime ?: content.imageMime,
-            fallbackImagePath = staged?.fallbackImagePath,
-            fallbackImageMime = staged?.fallbackImageMime,
+            plain = plain,
+            html = html,
+            uriList = uriList,
+            imagePath = imagePath,
+            imageMime = imageMime,
+            fallbackImagePath = fallbackImagePath,
+            fallbackImageMime = fallbackImageMime,
         )
     }
 
