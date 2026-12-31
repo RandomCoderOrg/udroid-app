@@ -52,9 +52,6 @@ struct primary_host {
 static struct primary_host host;
 
 static void
-primary_source_send_callback(void *owner, const char *mime, int fd);
-
-static void
 primary_offer_invalidate(struct primary_offer *offer)
 {
 	offer->active = false;
@@ -347,9 +344,13 @@ primary_device_set_selection(struct wl_client *client,
 		host.host_data = NULL;
 	}
 	primary_notify_selection();
-	if (source)
-		udroid_clipboard_capture(&source->mime_types,
-					 primary_source_send_callback, source);
+	/* Guest primary selections stay guest-local: Wayland apps publish a
+	 * primary selection on every text selection, and Android has no
+	 * separate primary selection channel. Mirroring it into Android's
+	 * clipboard here overwrote the user's clipboard on every drag-select
+	 * (and triggered Gboard's copied-text suggestion). Guest-to-guest
+	 * primary offers still work through active_source; Android clipboard
+	 * -> guest primary is still provided by set_host_content(). */
 }
 
 static void
@@ -431,17 +432,6 @@ primary_manager_bind(struct wl_client *client, void *data, uint32_t version,
 	wl_resource_set_implementation(resource,
 				       &primary_manager_implementation, NULL,
 				       NULL);
-}
-
-static void
-primary_source_send_callback(void *owner, const char *mime, int fd)
-{
-	struct primary_source *source = owner;
-
-	if (source && source->resource)
-		zwp_primary_selection_source_v1_send_send(source->resource, mime,
-							  fd);
-	close(fd);
 }
 
 static void

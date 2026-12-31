@@ -78,7 +78,7 @@ Not in this checkpoint:
 | Cursor visibility | Weston pointer cursor hook | `wl_pointer.set_cursor` client sprite visibility -> hide host overlay | Implemented via minimal Weston patch hook |
 | Text input / IME | `zwp_text_input_v3` (manager v2) + v1 | Android `InputConnection`, `EditorInfo`, `InputMethodManager` | Implemented; preedit hints/cursor, UTF-8 delete, actions, panel hints |
 | Rich clipboard | `wl_data_device` selection | `ClipboardManager`/`ClipData`; plain, HTML, URI list, image | Implemented both directions; async pipe capture; media via app cache + shared `/tmp/udroid-wayland/clipboard` URI files |
-| Primary selection | `zwp_primary_selection_unstable_v1` | Keyboard-focus offer delivery; mirrors Android clipboard | Implemented in `tools/wayland-embed/primary_selection.c` |
+| Primary selection | `zwp_primary_selection_unstable_v1` | Keyboard-focus offer delivery; mirrors Android clipboard into guest PRIMARY, keeps guest PRIMARY guest-local | Implemented in `tools/wayland-embed/primary_selection.c` |
 | Dynamic resize/rotation | `wl_output` mode + `weston_output_mode_set_native` | `Surface` size change -> output mode switch, Pixman renderbuffer recreate | Implemented; compositor PID survives rotation |
 | Surface detach/reattach | Android `Surface` lifecycle | `surfaceDestroyed` detaches `ANativeWindow`; `surfaceCreated/Changed` reattaches and resizes | Implemented in earlier checkpoint |
 
@@ -453,9 +453,12 @@ file on disk and preserve original animated formats such as GIF.
   - Android clipboard content is mirrored into the primary selection as a
     host data source; offers are sent only to the client with keyboard focus
     as required by the protocol, and refreshed on keyboard focus changes.
-  - Guest primary selections are captured through the same clipboard capture
-    path and pushed to Android's clipboard (primary selection is mirrored as
-    a clipboard update, not a separate Android channel).
+  - Guest primary selections are **not** pushed to Android's clipboard.
+    Wayland/GTK clients publish PRIMARY on every text selection; mirroring it
+    made ordinary drag-selects overwrite Android's clipboard and trigger
+    Gboard's clipboard suggestion. Guest PRIMARY remains available to other
+    guest clients through the active source (normal middle-click paste), while
+    Android clipboard remains the explicit Ctrl+C/CLIPBOARD channel.
 
 **Probe evidence**
 
@@ -478,8 +481,8 @@ file on disk and preserve original animated formats such as GIF.
 - Primary selection Android -> guest: the probe received a primary offer with
   text MIME types and read the Android clipboard text.
 - Primary selection guest -> Android: a guest primary source publishing
-  `guest-primary-text` caused the Android clipboard to contain that 18-byte
-  text.
+  `guest-primary-text` did not change Android's clipboard (selection no longer
+  overwrites the user's clipboard).
 - Clearing: `ClipboardManager.clearPrimaryClip()` produced an empty offer (no
   MIME types) to the guest, the probe did not re-read the old content, Android
   `dumpsys`-style dump showed `clipboard=null`, and guest `wl-paste` printed
@@ -538,7 +541,8 @@ file on disk and preserve original animated formats such as GIF.
   cannot consume animated formats.
 - Primary selection is only offered to the keyboard-focused client, per
   protocol; unfocused CLI tools such as `wl-paste --primary` correctly report
-  no selection.
+  no selection. Guest PRIMARY is intentionally not mirrored to Android's
+  clipboard; only explicit guest CLIPBOARD selections are.
 
 ### Surface resize/rotation and detach/reattach — implemented
 
