@@ -2,7 +2,6 @@ package org.randomcoder.udroid.wayland;
 
 import android.content.Context;
 import android.view.Surface;
-import org.randomcoder.udroid.runtime.NativeLibraryLoader;
 
 final class WaylandNativeBridge {
     private static final String[] DEPENDENCIES = {
@@ -49,9 +48,9 @@ final class WaylandNativeBridge {
 
     static void ensureLoaded(Context context) {
         for (String dependency : DEPENDENCIES) {
-            NativeLibraryLoader.INSTANCE.load(context, dependency);
+            WaylandHostNativeLibraries.INSTANCE.load(context, dependency);
         }
-        NativeLibraryLoader.INSTANCE.load(context, "udroid_wayland");
+        WaylandHostNativeLibraries.INSTANCE.load(context, "udroid_wayland");
     }
 
     static void setPlatformListener(PlatformListener listener) {

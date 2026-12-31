@@ -8,9 +8,13 @@ import org.randomcoder.udroid.install.InstalledRootfsSourceStore
 import org.randomcoder.udroid.runtime.EventJournal
 import org.randomcoder.udroid.runtime.InstalledRootfsRegistry
 import org.randomcoder.udroid.runtime.ProotMountProfileStore
+import org.randomcoder.udroid.runtime.NativeLibraryLoader
+import org.randomcoder.udroid.runtime.RuntimePackStore
 import org.randomcoder.udroid.runtime.RuntimeStateMachine
 import org.randomcoder.udroid.runtime.RuntimeStateStore
 import org.randomcoder.udroid.update.AppUpdateScheduler
+import org.randomcoder.udroid.wayland.WaylandHostNativeLibraries
+import org.randomcoder.udroid.wayland.WaylandRuntimePaths
 import org.randomcoder.udroid.update.AppUpdateStateStore
 import java.io.File
 
@@ -45,6 +49,18 @@ class UdroidApplication : Application() {
         updateState = AppUpdateStateStore(this)
         rootfsRegistry = InstalledRootfsRegistry(this)
         mountProfiles = ProotMountProfileStore(this)
+        WaylandHostNativeLibraries.loader = { context, name ->
+            NativeLibraryLoader.load(context, name)
+        }
+        WaylandRuntimePaths.xkbRootResolver = { context, rootfs ->
+            val packed =
+                runCatching {
+                    val abi = RuntimePackStore.currentAbi()
+                    File(RuntimePackStore.installedDirectory(context, abi), "runtime/$abi/xkb")
+                }.getOrNull()
+            packed?.takeIf(File::isDirectory)
+                ?: File(requireNotNull(rootfs) { "No XKB data is available" }, "usr/share/X11/xkb")
+        }
         if (!isMainProcess()) return
 
         updateState.reconcileInstalledVersion(BuildConfig.VERSION_NAME)

@@ -53,8 +53,8 @@ Not in this checkpoint:
 | Wayland core compositor | `wl_compositor`, `wl_surface`, `wl_subcompositor`, `wl_shm` | `SurfaceView`/`ANativeWindow` presentation | Working preview |
 | xdg shell / kiosk shell | `xdg_wm_base`, `xdg_surface`, `xdg_toplevel` | Fullscreen guest surface policy | Working |
 | Input seat | `wl_seat`, `wl_pointer`, `wl_keyboard`, `wl_touch` | `MotionEvent`, `KeyEvent`, pointer/button/axis/touch events | Absolute/relative pointer, buttons, axis source/discrete steps, keyboard, and raw multi-touch bridged |
-| Text input v3 | `zwp_text_input_manager_v3` (v2), `zwp_text_input_v3` | Android IME `InputConnection`/`EditorInfo` | Implemented in `tools/wayland-embed/text_input.c` |
-| Text input v1 | `zwp_text_input_manager_v1`, `zwp_text_input_v1` | Legacy client IME fallback | Implemented in `tools/wayland-embed/text_input.c` |
+| Text input v3 | `zwp_text_input_manager_v3` (v2), `zwp_text_input_v3` | Android IME `InputConnection`/`EditorInfo` | Implemented in `tools/wayland-embed/backends/weston/text_input.c` |
+| Text input v1 | `zwp_text_input_manager_v1`, `zwp_text_input_v1` | Legacy client IME fallback | Implemented in `tools/wayland-embed/backends/weston/text_input.c` |
 | Input method v1 | `zwp_input_method_manager_v1`, `zwp_input_method_v1` | Only needed if a guest Wayland IME client is used | Not exposed; host is the IME endpoint |
 | Data device | `wl_data_device_manager` v3, `wl_data_device`, `wl_data_source`, `wl_data_offer` | `ClipboardManager` rich copy/paste | Plain/HTML/URI/image selection bridged; DnD not implemented |
 | Output | `wl_output` | Display size, scale, transform, refresh | Dynamic resize bridged; scale/fractional scale not yet |
@@ -106,7 +106,7 @@ for Android:
 Weston 14's built-in `frontend/text-backend.c` implements the legacy
 `zwp_text_input_v1`/input-method-v1 path and launches an input-method process.
 It is excluded from the Android build (`frontend/` is skipped). We implemented
-our own focused v1/v3 bridges in `tools/wayland-embed/text_input.c` instead.
+our own focused v1/v3 bridges in `tools/wayland-embed/backends/weston/text_input.c` instead.
 
 ### Notes on the Weston patch
 
@@ -266,7 +266,7 @@ file on disk and preserve original animated formats such as GIF.
 **Chosen method**
 
 - Host-side `zwp_text_input_manager_v3` (advertises v2) and
-  `zwp_text_input_manager_v1` in `tools/wayland-embed/text_input.c`.
+  `zwp_text_input_manager_v1` in `tools/wayland-embed/backends/weston/text_input.c`.
 - Text-input state (`enable`/`disable`, hint, purpose, available actions,
   surrounding text, cursor/anchor, cursor rectangle) is tracked on the
   compositor thread and forwarded to Android through
@@ -372,7 +372,7 @@ file on disk and preserve original animated formats such as GIF.
 
 **Chosen method**
 
-- **Guest -> Android** (`tools/wayland-embed/clipboard.c`):
+- **Guest -> Android** (`tools/wayland-embed/backends/weston/clipboard.c`):
   - On `weston_seat.selection_signal`, choose the best MIME per class:
     plain text (`text/plain;charset=utf-8`, `text/plain;charset=UTF-8`,
     `text/plain`, `UTF8_STRING`), `text/html`, `text/uri-list`, and
@@ -807,6 +807,53 @@ file on disk and preserve original animated formats such as GIF.
 - Imported rootfs entries remain launchable/selectable but reset source
   metadata/reset availability stays unavailable unless the original source
   metadata exists.
+
+### Host-app and compositor boundaries — refactored
+
+**Android library boundary**
+
+- Reusable host code now lives in the Gradle library module `:wayland-host`
+  (`wayland-host/`), with package names kept stable for uDroid:
+  - `WaylandDisplayView`, `WaylandCursorOverlayView`
+  - `WaylandClipboardProvider`
+  - `WaylandServerService`, `WaylandServerController`, `WaylandServerProtocol`
+  - `WaylandNativeBridge`, `WaylandEventListener`
+  - `WaylandRuntimePaths`, `WaylandHostNativeLibraries`, `WaylandHostJournal`
+- The library manifest owns the `:wayland` service and
+  `${applicationId}.waylandclipboard` provider declarations, so another app
+  gets them by depending on `:wayland-host`. No app-specific
+  `RuntimeSupervisorService`, `EventJournal`, `NativeLibraryLoader`,
+  `RuntimePackStore`, PRoot, or `LinuxApplication` imports remain in
+  `wayland-host/src`.
+- Host-specific policy is injected:
+  - `WaylandHostNativeLibraries.loader` — app/runtime-pack library loading
+    (uDroid wires `NativeLibraryLoader` in `UdroidApplication`; external apps
+    default to standard `System.loadLibrary`).
+  - `WaylandRuntimePaths.xkbRootResolver` /
+    `runtimeDirectoryResolver` — runtime pack/XKB paths.
+  - `WaylandHostJournal` — optional event logging (uDroid adapts its
+    `EventJournal`; default is a no-op).
+- `WaylandLaunchStore` and `WaylandSessionActivity` stay in the uDroid app as
+  host-specific app launcher/persistence adapters.
+
+**Compositor backend boundary**
+
+- `tools/wayland-embed/udroid_wayland.c` (host/JNI/event queue) no longer
+  includes `libweston` or references `weston_*` types. It owns only:
+  - Android event queue / JNI callbacks
+  - `wl_display` creation, `wl_display_add_socket`, stop/input pipes
+  - dispatch through `struct uwayland_backend_ops`
+- `tools/wayland-embed/uwayland_backend.h` defines the compositor backend
+  contract: start/stop/update surface, pointer/touch/key injection, gesture
+  injection, clipboard content, and text-input operations.
+- `tools/wayland-embed/backends/weston/backend_weston.c` contains all current Weston-specific
+  setup/shutdown/input/metrics integration and exports
+  `uwayland_backend_weston_ops`.
+- `tools/wayland-embed/backend_registry.c` selects a backend by name (default
+  `weston`, or `UWAYLAND_BACKEND`); future backends implement the same vtable
+  and register alongside Weston without changing Android/JNI code.
+- `tools/wayland-embed/uwayland_bridge.h` isolates host callback hooks
+  (`udroid_bridge_on_*`) used by protocol modules.
 
 ## Remaining work
 

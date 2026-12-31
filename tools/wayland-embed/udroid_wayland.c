@@ -13,14 +13,9 @@
 #include <unistd.h>
 
 #include <wayland-server.h>
-#include <libweston/libweston.h>
 
-#include "udroid_clipboard.h"
-#include "udroid_cursor_shape.h"
-#include "udroid_input_gestures.h"
-#include "udroid_primary_selection.h"
-#include "udroid_text_input.h"
-#include "udroid_wayland.h"
+#include "uwayland_backend.h"
+#include "uwayland_bridge.h"
 
 #define LOG_TAG "uDroid-Wayland"
 
@@ -110,25 +105,6 @@ JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeTextInputAction(
 	JNIEnv *env, jclass clazz, jint action);
 
-/* Kiosk shell and screenshooter symbols normally supplied by weston frontend. */
-struct weston_config;
-extern int wet_shell_init(struct weston_compositor *ec, int *argc, char *argv[]);
-extern void screenshooter_create(struct weston_compositor *ec);
-WL_EXPORT struct weston_config *wet_get_config(struct weston_compositor *ec);
-
-WL_EXPORT struct weston_config *
-wet_get_config(struct weston_compositor *ec)
-{
-	(void) ec;
-	return NULL;
-}
-
-WL_EXPORT void
-screenshooter_create(struct weston_compositor *ec)
-{
-	(void) ec;
-}
-
 #define UDROID_INPUT_QUEUE_CAPACITY 256
 
 enum udroid_input_type {
@@ -188,8 +164,7 @@ struct udroid_input_event {
 
 struct udroid_wayland_state {
 	struct wl_display *display;
-	struct weston_compositor *compositor;
-	struct weston_log_context *log_ctx;
+	struct uwayland_backend *backend;
 	struct wl_event_source *stop_source;
 	int stop_pipe[2];
 	struct wl_event_source *input_source;
@@ -198,7 +173,6 @@ struct udroid_wayland_state {
 	struct udroid_input_event input_queue[UDROID_INPUT_QUEUE_CAPACITY];
 	size_t input_head;
 	size_t input_tail;
-	ANativeWindow *window;
 	pthread_t thread;
 	bool thread_started;
 	bool running;
@@ -214,18 +188,6 @@ static jmethodID g_text_callback;
 static jmethodID g_cursor_visible_callback;
 static jmethodID g_cursor_shape_callback;
 static jmethodID g_text_panel_callback;
-
-static int
-log_android(const char *fmt, va_list ap)
-{
-	return __android_log_vprint(ANDROID_LOG_INFO, LOG_TAG, fmt, ap);
-}
-
-static int
-log_android_continue(const char *fmt, va_list ap)
-{
-	return __android_log_vprint(ANDROID_LOG_INFO, LOG_TAG, fmt, ap);
-}
 
 static JNIEnv *
 attach_bridge_env(bool *detached)
@@ -551,12 +513,6 @@ destroy_event_payload(const struct udroid_input_event *event)
 		ANativeWindow_release(event->window);
 }
 
-static void
-handle_exit(struct weston_compositor *compositor)
-{
-	wl_display_terminate(compositor->wl_display);
-}
-
 static int
 stop_source_handler(int fd, uint32_t mask, void *data)
 {
@@ -593,93 +549,101 @@ input_source_handler(int fd, uint32_t mask, void *data)
 			(state->input_head + 1) % UDROID_INPUT_QUEUE_CAPACITY;
 		pthread_mutex_unlock(&state->input_lock);
 
-		switch (event.type) {
-		case UDROID_INPUT_POINTER_ABSOLUTE:
-			udroid_wayland_pointer_motion_absolute(event.a, event.b);
-			break;
-		case UDROID_INPUT_POINTER_RELATIVE:
-			udroid_wayland_pointer_motion_relative(event.a, event.b);
-			break;
-		case UDROID_INPUT_POINTER_AXIS:
-			udroid_wayland_pointer_axis(
-				event.a, event.b, event.source, event.discrete_x,
-				event.steps_x, event.discrete_y, event.steps_y);
-			break;
-		case UDROID_INPUT_POINTER_BUTTON:
-			udroid_wayland_pointer_button(event.code, event.pressed);
-			break;
-		case UDROID_INPUT_KEY:
-			udroid_wayland_key(event.code, event.pressed);
-			break;
-		case UDROID_INPUT_TOUCH_DOWN:
-			udroid_wayland_touch_down(event.a, event.b,
+		{
+			const struct uwayland_backend_ops *ops =
+				state->backend ? state->backend->ops : NULL;
+
+			if (!ops) {
+				destroy_event_payload(&event);
+				continue;
+			}
+			switch (event.type) {
+			case UDROID_INPUT_POINTER_ABSOLUTE:
+				ops->pointer_motion_absolute(event.a, event.b);
+				break;
+			case UDROID_INPUT_POINTER_RELATIVE:
+				ops->pointer_motion_relative(event.a, event.b);
+				break;
+			case UDROID_INPUT_POINTER_AXIS:
+				ops->pointer_axis(
+					event.a, event.b, event.source,
+					event.discrete_x, event.steps_x,
+					event.discrete_y, event.steps_y);
+				break;
+			case UDROID_INPUT_POINTER_BUTTON:
+				ops->pointer_button(event.code, event.pressed);
+				break;
+			case UDROID_INPUT_KEY:
+				ops->key(event.code, event.pressed);
+				break;
+			case UDROID_INPUT_TOUCH_DOWN:
+				ops->touch_down(event.a, event.b,
+						(int32_t) event.code);
+				break;
+			case UDROID_INPUT_TOUCH_MOTION:
+				ops->touch_motion(event.a, event.b,
 						  (int32_t) event.code);
-			break;
-		case UDROID_INPUT_TOUCH_MOTION:
-			udroid_wayland_touch_motion(event.a, event.b,
-						    (int32_t) event.code);
-			break;
-		case UDROID_INPUT_TOUCH_UP:
-			udroid_wayland_touch_up((int32_t) event.code);
-			break;
-		case UDROID_INPUT_TOUCH_FRAME:
-			udroid_wayland_touch_frame();
-			break;
-		case UDROID_INPUT_TOUCH_CANCEL:
-			udroid_wayland_touch_cancel();
-			break;
-		case UDROID_INPUT_GESTURE_SWIPE_BEGIN:
-			udroid_input_gestures_swipe_begin(event.code);
-			break;
-		case UDROID_INPUT_GESTURE_SWIPE_UPDATE:
-			udroid_input_gestures_swipe_update(event.a, event.b);
-			break;
-		case UDROID_INPUT_GESTURE_SWIPE_END:
-			udroid_input_gestures_swipe_end(event.pressed);
-			break;
-		case UDROID_INPUT_GESTURE_PINCH_BEGIN:
-			udroid_input_gestures_pinch_begin(event.code);
-			break;
-		case UDROID_INPUT_GESTURE_PINCH_UPDATE:
-			udroid_input_gestures_pinch_update(event.a, event.b,
-							   event.c, event.d);
-			break;
-		case UDROID_INPUT_GESTURE_PINCH_END:
-			udroid_input_gestures_pinch_end(event.pressed);
-			break;
-		case UDROID_INPUT_GESTURE_HOLD_BEGIN:
-			udroid_input_gestures_hold_begin(event.code);
-			break;
-		case UDROID_INPUT_GESTURE_HOLD_END:
-			udroid_input_gestures_hold_end(event.pressed);
-			break;
-		case UDROID_INPUT_TEXT_COMMIT:
-			udroid_text_input_commit_text(event.text ? event.text : "");
-			break;
-		case UDROID_INPUT_TEXT_PREEDIT:
-			udroid_text_input_set_preedit(
-				event.text ? event.text : "",
-				(int32_t) event.code);
-			break;
-		case UDROID_INPUT_TEXT_DELETE:
-			udroid_text_input_delete_surrounding(event.code,
-							     event.code2);
-			break;
-		case UDROID_INPUT_TEXT_ACTION:
-			udroid_text_input_action(event.code);
-			break;
-		case UDROID_INPUT_CLIPBOARD_SET:
-			udroid_clipboard_set_android_content(
-				event.text, event.text2, event.text3,
-				event.image, event.image_len, event.text4,
-				event.fallback_image, event.fallback_image_len,
-				event.text5);
-			break;
-		case UDROID_INPUT_UPDATE_SURFACE:
-			udroid_android_backend_update_surface(
-				event.window, event.width, event.height);
-			event.window = NULL;
-			break;
+				break;
+			case UDROID_INPUT_TOUCH_UP:
+				ops->touch_up((int32_t) event.code);
+				break;
+			case UDROID_INPUT_TOUCH_FRAME:
+				ops->touch_frame();
+				break;
+			case UDROID_INPUT_TOUCH_CANCEL:
+				ops->touch_cancel();
+				break;
+			case UDROID_INPUT_GESTURE_SWIPE_BEGIN:
+				ops->gesture_swipe_begin(event.code);
+				break;
+			case UDROID_INPUT_GESTURE_SWIPE_UPDATE:
+				ops->gesture_swipe_update(event.a, event.b);
+				break;
+			case UDROID_INPUT_GESTURE_SWIPE_END:
+				ops->gesture_swipe_end(event.pressed);
+				break;
+			case UDROID_INPUT_GESTURE_PINCH_BEGIN:
+				ops->gesture_pinch_begin(event.code);
+				break;
+			case UDROID_INPUT_GESTURE_PINCH_UPDATE:
+				ops->gesture_pinch_update(event.a, event.b,
+							  event.c, event.d);
+				break;
+			case UDROID_INPUT_GESTURE_PINCH_END:
+				ops->gesture_pinch_end(event.pressed);
+				break;
+			case UDROID_INPUT_GESTURE_HOLD_BEGIN:
+				ops->gesture_hold_begin(event.code);
+				break;
+			case UDROID_INPUT_GESTURE_HOLD_END:
+				ops->gesture_hold_end(event.pressed);
+				break;
+			case UDROID_INPUT_TEXT_COMMIT:
+				ops->text_commit(event.text ? event.text : "");
+				break;
+			case UDROID_INPUT_TEXT_PREEDIT:
+				ops->text_preedit(event.text ? event.text : "",
+						  (int32_t) event.code);
+				break;
+			case UDROID_INPUT_TEXT_DELETE:
+				ops->text_delete(event.code, event.code2);
+				break;
+			case UDROID_INPUT_TEXT_ACTION:
+				ops->text_action(event.code);
+				break;
+			case UDROID_INPUT_CLIPBOARD_SET:
+				ops->set_clipboard_content(
+					event.text, event.text2, event.text3,
+					event.image, event.image_len,
+					event.text4, event.fallback_image,
+					event.fallback_image_len, event.text5);
+				break;
+			case UDROID_INPUT_UPDATE_SURFACE:
+				ops->update_surface(event.window, event.width,
+						    event.height);
+				event.window = NULL;
+				break;
+			}
 		}
 		destroy_event_payload(&event);
 	}
@@ -729,15 +693,11 @@ compositor_thread(void *data)
 		wl_event_source_remove(state->stop_source);
 		state->stop_source = NULL;
 	}
-	if (state->compositor) {
-		udroid_input_gestures_shutdown();
-		udroid_cursor_shape_shutdown();
-		udroid_text_input_shutdown();
-		udroid_primary_selection_shutdown();
-		udroid_clipboard_shutdown();
-		udroid_android_backend_release_seat();
-		weston_compositor_destroy(state->compositor);
-		state->compositor = NULL;
+	if (state->backend) {
+		if (state->backend->ops && state->backend->ops->stop)
+			state->backend->ops->stop(state->backend);
+		uwayland_backend_destroy(state->backend);
+		state->backend = NULL;
 	}
 	if (state->display) {
 		wl_display_destroy(state->display);
@@ -758,14 +718,6 @@ compositor_thread(void *data)
 	if (state->input_pipe[1] >= 0) {
 		close(state->input_pipe[1]);
 		state->input_pipe[1] = -1;
-	}
-	if (state->window) {
-		ANativeWindow_release(state->window);
-		state->window = NULL;
-	}
-	if (state->log_ctx) {
-		weston_log_ctx_destroy(state->log_ctx);
-		state->log_ctx = NULL;
 	}
 
 	pthread_mutex_lock(&state_lock);
@@ -781,24 +733,15 @@ start_compositor(struct udroid_wayland_state *state, JNIEnv *env,
 		 jobject surface, jint width, jint height, jint refresh,
 		 const char *socket_name)
 {
-	struct weston_compositor *ec = NULL;
 	const char *xdg_runtime_dir;
-	char *argv[] = { (char *) "udroid-wayland", NULL };
-	int argc = 1;
+	ANativeWindow *window = NULL;
+	struct wl_event_loop *loop;
 	int ret;
 
 	xdg_runtime_dir = getenv("XDG_RUNTIME_DIR");
 	if (!xdg_runtime_dir || !xdg_runtime_dir[0]) {
 		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
 				    "XDG_RUNTIME_DIR is not set");
-		return false;
-	}
-
-	weston_log_set_handler(log_android, log_android_continue);
-	state->log_ctx = weston_log_ctx_create();
-	if (!state->log_ctx) {
-		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
-				    "weston_log_ctx_create failed");
 		return false;
 	}
 
@@ -809,74 +752,36 @@ start_compositor(struct udroid_wayland_state *state, JNIEnv *env,
 		return false;
 	}
 
-	state->window = ANativeWindow_fromSurface(env, surface);
-	if (!state->window) {
+	window = ANativeWindow_fromSurface(env, surface);
+	if (!window) {
 		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
 				    "ANativeWindow_fromSurface failed");
 		return false;
 	}
 
-	ec = weston_compositor_create(state->display, state->log_ctx, state, NULL);
-	if (!ec) {
+	state->backend = uwayland_backend_create(getenv("UWAYLAND_BACKEND"));
+	if (!state->backend) {
 		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
-				    "weston_compositor_create failed");
+				    "no compositor backend available (set UWAYLAND_BACKEND)");
+		ANativeWindow_release(window);
 		return false;
 	}
-	state->compositor = ec;
-	ec->idle_time = 300;
-	ec->default_pointer_grab = NULL;
-	ec->exit = handle_exit;
-	ec->kb_repeat_rate = 25;
-	ec->kb_repeat_delay = 600;
-	if (weston_compositor_set_xkb_rule_names(ec, NULL) < 0) {
-		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
-				    "failed to initialize XKB rules");
-		return false;
-	}
-
-	ret = udroid_android_backend_init(ec, state->window, width, height, refresh);
-	if (ret < 0) {
-		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
-				    "android backend init failed");
+	__android_log_print(ANDROID_LOG_INFO, LOG_TAG,
+			    "using compositor backend: %s",
+			    state->backend->ops->name);
+	if (!state->backend->ops->start(state->backend, state->display, window,
+					width, height, refresh)) {
+		ANativeWindow_release(window);
 		return false;
 	}
 	/* The backend acquired its own ANativeWindow reference. */
-	ANativeWindow_release(state->window);
-	state->window = NULL;
-
-	if (weston_compositor_backends_loaded(ec) < 0) {
-		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
-				    "weston_compositor_backends_loaded failed");
-		return false;
-	}
-
-	if (udroid_android_backend_start_output(ec) < 0) {
-		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
-				    "android output start failed");
-		return false;
-	}
-
-	if (wet_shell_init(ec, &argc, argv) < 0) {
-		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
-				    "kiosk shell init failed");
-		return false;
-	}
-
-	{
-		struct weston_seat *seat = udroid_android_backend_get_seat();
-		if (seat) {
-			udroid_clipboard_init(seat);
-			udroid_primary_selection_init(ec, seat);
-			udroid_text_input_init(ec, seat);
-			udroid_cursor_shape_init(ec);
-			udroid_input_gestures_init(ec, seat);
-		}
-	}
+	ANativeWindow_release(window);
+	window = NULL;
 
 	if (wl_display_add_socket(state->display, socket_name) < 0) {
 		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
-				    "wl_display_add_socket(%s) failed: %s", socket_name,
-				    strerror(errno));
+				    "wl_display_add_socket(%s) failed: %s",
+				    socket_name, strerror(errno));
 		return false;
 	}
 
@@ -885,18 +790,18 @@ start_compositor(struct udroid_wayland_state *state, JNIEnv *env,
 				    "stop pipe failed: %s", strerror(errno));
 		return false;
 	}
-	state->stop_source = wl_event_loop_add_fd(
-		wl_display_get_event_loop(state->display), state->stop_pipe[0],
-		WL_EVENT_READABLE, stop_source_handler, state);
-	if (!state->stop_source) {
-		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
-				    "wl_event_loop_add_fd failed");
-		return false;
-	}
-
 	if (pipe(state->input_pipe) < 0) {
 		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
 				    "input pipe failed: %s", strerror(errno));
+		return false;
+	}
+	loop = wl_display_get_event_loop(state->display);
+	state->stop_source = wl_event_loop_add_fd(
+		loop, state->stop_pipe[0], WL_EVENT_READABLE,
+		stop_source_handler, state);
+	if (!state->stop_source) {
+		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
+				    "wl_event_loop_add_fd failed");
 		return false;
 	}
 	if (fcntl(state->input_pipe[0], F_SETFL, O_NONBLOCK) < 0 ||
@@ -906,8 +811,8 @@ start_compositor(struct udroid_wayland_state *state, JNIEnv *env,
 		return false;
 	}
 	state->input_source = wl_event_loop_add_fd(
-		wl_display_get_event_loop(state->display), state->input_pipe[0],
-		WL_EVENT_READABLE, input_source_handler, state);
+		loop, state->input_pipe[0], WL_EVENT_READABLE,
+		input_source_handler, state);
 	if (!state->input_source) {
 		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
 				    "input wl_event_loop_add_fd failed");
@@ -915,7 +820,8 @@ start_compositor(struct udroid_wayland_state *state, JNIEnv *env,
 	}
 
 	state->running = true;
-	if (pthread_create(&state->thread, NULL, compositor_thread, state) != 0) {
+	ret = pthread_create(&state->thread, NULL, compositor_thread, state);
+	if (ret != 0) {
 		state->running = false;
 		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
 				    "pthread_create failed");
@@ -924,8 +830,9 @@ start_compositor(struct udroid_wayland_state *state, JNIEnv *env,
 	state->thread_started = true;
 
 	__android_log_print(ANDROID_LOG_INFO, LOG_TAG,
-			    "compositor started: socket=%s size=%dx%d refresh=%d",
-			    socket_name, (int) width, (int) height, (int) refresh);
+			    "compositor started (backend=%s): socket=%s size=%dx%d refresh=%d",
+			    state->backend->ops->name, socket_name,
+			    (int) width, (int) height, (int) refresh);
 	return true;
 }
 
@@ -940,23 +847,15 @@ cleanup_failed_start(struct udroid_wayland_state *state)
 		wl_event_source_remove(state->stop_source);
 		state->stop_source = NULL;
 	}
-	if (state->compositor) {
-		udroid_input_gestures_shutdown();
-		udroid_cursor_shape_shutdown();
-		udroid_text_input_shutdown();
-		udroid_primary_selection_shutdown();
-		udroid_clipboard_shutdown();
-		udroid_android_backend_release_seat();
-		weston_compositor_destroy(state->compositor);
-		state->compositor = NULL;
+	if (state->backend) {
+		if (state->backend->ops && state->backend->ops->stop)
+			state->backend->ops->stop(state->backend);
+		uwayland_backend_destroy(state->backend);
+		state->backend = NULL;
 	}
 	if (state->display) {
 		wl_display_destroy(state->display);
 		state->display = NULL;
-	}
-	if (state->window) {
-		ANativeWindow_release(state->window);
-		state->window = NULL;
 	}
 	if (state->stop_pipe[0] >= 0) {
 		close(state->stop_pipe[0]);
@@ -973,10 +872,6 @@ cleanup_failed_start(struct udroid_wayland_state *state)
 	if (state->input_pipe[1] >= 0) {
 		close(state->input_pipe[1]);
 		state->input_pipe[1] = -1;
-	}
-	if (state->log_ctx) {
-		weston_log_ctx_destroy(state->log_ctx);
-		state->log_ctx = NULL;
 	}
 	pthread_mutex_destroy(&state->input_lock);
 	free(state);

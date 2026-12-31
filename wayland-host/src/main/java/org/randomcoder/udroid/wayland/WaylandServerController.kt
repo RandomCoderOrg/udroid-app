@@ -12,12 +12,11 @@ import android.os.Message
 import android.os.Messenger
 import android.util.Log
 import android.view.Surface
-import org.randomcoder.udroid.runtime.EventJournal
 import java.io.File
 
 class WaylandServerController(
     private val context: Context,
-    private val journal: EventJournal,
+    private val journal: WaylandHostJournal = NoOpWaylandHostJournal,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val replyMessenger =
@@ -95,7 +94,7 @@ class WaylandServerController(
             component = "wayland",
             severity = "info",
             event = "server_start_requested",
-            message = "Requesting embedded Weston Wayland display",
+            message = "Requesting Wayland display",
             bootId = bootId,
             fields =
                 mapOf(
@@ -393,7 +392,7 @@ class WaylandServerController(
                         }
                 },
             )
-        }.onFailure { fail("Could not request embedded Weston start", error = it) }
+        }.onFailure { fail("Could not request Wayland display start", error = it) }
     }
 
     private fun sendSurfaceIfReady() {
@@ -475,7 +474,7 @@ class WaylandServerController(
                     component = "wayland",
                     severity = "info",
                     event = "server_ready",
-                    message = detail.ifBlank { "Embedded Weston display is ready" },
+                    message = detail.ifBlank { "Wayland display is ready" },
                     bootId = pendingStart?.bootId,
                     fields =
                         mapOf(
@@ -486,7 +485,7 @@ class WaylandServerController(
                 readyCallbacks.clear()
                 callbacks.forEach { it(directory) }
             }
-            WaylandServerProtocol.STATE_FAILED -> fail(detail.ifBlank { "Embedded Weston failed" })
+            WaylandServerProtocol.STATE_FAILED -> fail(detail.ifBlank { "Wayland display failed" })
             WaylandServerProtocol.STATE_STOPPING -> {
                 ready = false
                 readyRuntimeDirectory = null

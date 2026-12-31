@@ -11,7 +11,7 @@
 #include "shared/xalloc.h"
 #include "cursor-shape-v1-server-protocol.h"
 #include "udroid_cursor_shape.h"
-#include "udroid_wayland.h"
+#include "uwayland_bridge.h"
 
 struct cursor_shape_device {
 	struct wl_resource *resource;

@@ -30,7 +30,8 @@
 #include "linux-explicit-synchronization.h"
 #include "pixel-formats.h"
 #include "presentation-time-server-protocol.h"
-#include "udroid_wayland.h"
+#include "backend_weston.h"
+#include "uwayland_bridge.h"
 
 #define DEFAULT_OUTPUT_REPAINT_REFRESH 60000 /* mHz */
 

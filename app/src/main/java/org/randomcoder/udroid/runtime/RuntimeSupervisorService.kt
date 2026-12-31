@@ -48,6 +48,7 @@ import org.randomcoder.udroid.virgl.VirglProotLaunchProfile
 import org.randomcoder.udroid.virgl.VenusGuestRuntimeInstaller
 import org.randomcoder.udroid.virgl.parseZinkRequirements
 import org.randomcoder.udroid.wayland.WaylandEventListener
+import org.randomcoder.udroid.wayland.WaylandHostJournal
 import org.randomcoder.udroid.wayland.WaylandLaunchStore
 import org.randomcoder.udroid.wayland.WaylandRuntimePaths
 import org.randomcoder.udroid.wayland.WaylandServerController
@@ -87,7 +88,27 @@ class RuntimeSupervisorService : Service() {
     private val launchingApplications = mutableSetOf<Pair<String, String>>()
     private val applicationExecutor = Executors.newCachedThreadPool()
     private val x11Controller by lazy { X11ServerController(this, app.journal) }
-    private val waylandController by lazy { WaylandServerController(this, app.journal) }
+    private val waylandJournal =
+        object : WaylandHostJournal {
+            override fun append(
+                component: String,
+                severity: String,
+                event: String,
+                message: String,
+                bootId: String?,
+                fields: Map<String, Any?>,
+            ) {
+                app.journal.append(
+                    component = component,
+                    severity = severity,
+                    event = event,
+                    message = message,
+                    bootId = bootId,
+                    fields = fields,
+                )
+            }
+        }
+    private val waylandController by lazy { WaylandServerController(this, waylandJournal) }
     private val waylandGuest = AtomicReference<WaylandGuestProcess?>(null)
     private val waylandLaunchGeneration = AtomicLong(0L)
     private var activeWaylandRootfsName: String? = null

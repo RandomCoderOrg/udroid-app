@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <service
+            android:name="org.randomcoder.udroid.wayland.WaylandServerService"
+            android:exported="false"
+            android:process=":wayland"
+            android:stopWithTask="false" />
+
+        <provider
+            android:name="org.randomcoder.udroid.ui.WaylandClipboardProvider"
+            android:authorities="${applicationId}.waylandclipboard"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

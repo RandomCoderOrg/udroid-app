@@ -17,7 +17,7 @@
 #include "shared/xalloc.h"
 #include "udroid_clipboard.h"
 #include "udroid_primary_selection.h"
-#include "udroid_wayland.h"
+#include "uwayland_bridge.h"
 
 #define MAX_CLIPBOARD_BYTES (8 * 1024 * 1024)
 #define CLIPBOARD_TIMEOUT_MS 3000

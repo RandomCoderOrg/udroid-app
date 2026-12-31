@@ -262,7 +262,7 @@ class WaylandServerService : Service() {
             reply(
                 statusClient,
                 WaylandServerProtocol.STATE_STARTING,
-                "Starting embedded Weston display",
+                "Starting Wayland display",
                 bootId = bootId,
             )
             startNativeIfReady()
@@ -297,9 +297,6 @@ class WaylandServerService : Service() {
         require(xkbRoot.isDirectory) {
             "XKB data is missing at ${xkbRoot.absolutePath}"
         }
-        val westonConfig = File(runtime, "weston.ini")
-        westonConfig.writeText("[shell]\nbackground-color=0xff1e4f8a\n")
-        Os.chmod(westonConfig.absolutePath, 0x180) // 0600
         val clipboard =
             File(runtime, WaylandRuntimePaths.CLIPBOARD_DIRECTORY)
         clipboard.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
@@ -313,7 +310,6 @@ class WaylandServerService : Service() {
         }
         Os.setenv("XDG_RUNTIME_DIR", runtime.absolutePath, true)
         Os.setenv("XKB_CONFIG_ROOT", xkbRoot.canonicalPath, true)
-        Os.setenv("WESTON_CONFIG_FILE", westonConfig.canonicalPath, true)
         Os.setenv("WAYLAND_DISPLAY", WaylandRuntimePaths.SOCKET_NAME, true)
     }
 
@@ -418,7 +414,7 @@ class WaylandServerService : Service() {
         reply(
             statusClient,
             WaylandServerProtocol.STATE_READY,
-            "Embedded Weston display is ready",
+            "Wayland display is ready",
             socket.absolutePath,
             bootId,
         )
@@ -427,7 +423,7 @@ class WaylandServerService : Service() {
     private fun stopNativeLocked(notifyState: Boolean) {
         if (nativeStarted.compareAndSet(true, false)) {
             runCatching { WaylandNativeBridge.nativeStop() }
-                .onFailure { Log.w(TAG, "Could not stop embedded Weston", it) }
+                .onFailure { Log.w(TAG, "Could not stop Wayland display", it) }
             activeSurface = null
             activeWidth = 0
             activeHeight = 0
@@ -440,7 +436,7 @@ class WaylandServerService : Service() {
             reply(
                 statusClient,
                 WaylandServerProtocol.STATE_STOPPING,
-                "Stopping embedded Weston display",
+                "Stopping Wayland display",
                 bootId = bootId,
             )
         }
@@ -453,7 +449,7 @@ class WaylandServerService : Service() {
             reply(
                 target,
                 WaylandServerProtocol.STATE_STOPPING,
-                "Stopping embedded Weston display",
+                "Stopping Wayland display",
                 bootId = bootId,
             )
         }

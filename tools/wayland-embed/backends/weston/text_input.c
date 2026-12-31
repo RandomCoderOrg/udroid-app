@@ -16,7 +16,8 @@
 #include "text-input-unstable-v1-server-protocol.h"
 #include "text-input-unstable-v3-server-protocol.h"
 #include "udroid_text_input.h"
-#include "udroid_wayland.h"
+#include "backend_weston.h"
+#include "uwayland_bridge.h"
 
 struct udroid_text_input {
 	struct wl_resource *resource;

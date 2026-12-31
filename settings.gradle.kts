@@ -16,6 +16,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "uDroid"
 include(":app")
+include(":wayland-host")
 include(":baseline-profile")
 include(":terminal-emulator")
 include(":terminal-view")
