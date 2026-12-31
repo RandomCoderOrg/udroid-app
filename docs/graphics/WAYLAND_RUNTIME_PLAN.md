@@ -235,9 +235,9 @@ Verified on a connected Samsung SM-M326B (Android 13, arm64):
 - the `wayland-0` socket appears and `weston-simple-shm` renders through
   PRoot;
 - pointer clicks/motion and XKB keyboard events reach a guest Wayland client;
-- stopping the activity, restarting the preview, and backgrounding/returning
-  to the activity recreate the compositor cleanly without leaving a stale
-  socket.
+- stopping the activity (finish/Back) removes the socket cleanly; later
+  checkpoints preserve the compositor/guest processes across backgrounding
+  and reattach the Android surface on return.
 
 This checkpoint is CPU-shared-memory only and originally forced a repaint
 tick (later removed by damage-driven frame scheduling); it is not yet a general

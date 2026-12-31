@@ -86,6 +86,7 @@ class RuntimeSupervisorService : Service() {
     private val x11Controller by lazy { X11ServerController(this, app.journal) }
     private val waylandController by lazy { WaylandServerController(this, app.journal) }
     private val waylandProcess = AtomicReference<Process?>(null)
+    private var activeWaylandRootfsName: String? = null
     private val audioConfigurationStore by lazy { AudioConfigurationStore(this) }
     private val desktopConfigurationStore by lazy { DesktopConfigurationStore(this) }
     private val audioController by lazy {
@@ -710,7 +711,13 @@ class RuntimeSupervisorService : Service() {
                 callback(Result.failure(IllegalStateException("Linux runtime has no boot identifier")))
                 return
             }
+        val existingDirectory = waylandController.activeRuntimeDirectory()
+        if (existingDirectory != null && activeWaylandRootfsName == rootfsName) {
+            callback(Result.success(existingDirectory))
+            return
+        }
         stopWaylandGuestProcess()
+        activeWaylandRootfsName = null
         try {
             waylandController.start(rootfs, bootId, width, height)
         } catch (error: Throwable) {
@@ -728,6 +735,7 @@ class RuntimeSupervisorService : Service() {
                         ),
                     )
                 } else {
+                    activeWaylandRootfsName = rootfsName
                     launchWaylandTestClient(rootfs, directory)
                     callback(Result.success(directory))
                 }
@@ -872,6 +880,7 @@ class RuntimeSupervisorService : Service() {
     }
 
     fun stopWaylandSession() {
+        activeWaylandRootfsName = null
         stopWaylandGuestProcess()
         waylandController.stop(app.runtimeState.current().bootId)
     }

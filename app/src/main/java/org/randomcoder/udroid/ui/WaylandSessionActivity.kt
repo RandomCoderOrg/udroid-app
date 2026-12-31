@@ -449,11 +449,14 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     }
 
     override fun onStop() {
+        val finishSession = isFinishing
         runtimeService?.setWaylandEventListener(null)
         displayView.hideSoftKeyboard()
         runtimeService?.waylandPointerButton(272, false)
         runtimeService?.updateWaylandSurface(null, 0, 0)
-        runtimeService?.stopWaylandSession()
+        if (finishSession) {
+            runtimeService?.stopWaylandSession()
+        }
         if (bound) {
             unbindService(connection)
             bound = false

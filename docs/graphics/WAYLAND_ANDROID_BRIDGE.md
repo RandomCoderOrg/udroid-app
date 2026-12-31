@@ -587,6 +587,48 @@ file on disk and preserve original animated formats such as GIF.
   `SurfaceView` is unsafe without buffer-age knowledge. GPU/DMA-BUF
   presentation remains the larger future performance step.
 
+### Wayland session persistence and background pause — implemented
+
+**Chosen method**
+
+- `WaylandSessionActivity` now distinguishes **backgrounding** from
+  **finishing**:
+  - `onStop()` with `isFinishing == false` detaches the Android `Surface`,
+    releases input/clipboard listeners, and unbinds from
+    `RuntimeSupervisorService`, but leaves the embedded compositor and the
+    guest client process running in the `:wayland`/supervisor services.
+  - Back/`finish()` (`isFinishing == true`) stops the guest process and
+    compositor normally, removing the Wayland socket.
+- `RuntimeSupervisorService` records `activeWaylandRootfsName`. When the
+  activity reopens for the same rootfs, `startWaylandSession()` returns the
+  existing `activeRuntimeDirectory()` instead of restarting Weston or
+  relaunching `weston-simple-shm`. The surface update reattaches the new
+  `ANativeWindow`.
+- While no Android window is attached, `android_output_repaint()` consumes
+  damage but leaves the frame incomplete (does not arm
+  `finish_frame_timer`), so clients stop receiving further frame callbacks
+  after the in-flight frame and the backgrounded preview goes idle. On
+  reattach, `udroid_android_backend_update_surface()` sets
+  `needs_full_present`, calls `weston_output_damage()` for a full redraw, and
+  resumes a paused repaint with `weston_output_finish_frame(NULL,
+  INVALID)`.
+- On refocus, `WaylandSessionActivity.onWindowFocusChanged()` re-runs the
+  Android clipboard diff/push, so copying in another app and returning updates
+  the guest selection.
+
+**Probe evidence**
+
+- With Obsidian running animated GIFs, pressing Home left the compositor PID
+  and Obsidian PID unchanged; the compositor used **0 CPU ticks over 4 s
+  (0.0%)** while backgrounded.
+- Launching a probe app (`ClipProbe`), setting Android clipboard text, and
+  returning to the Wayland task kept the same compositor PID (`16982`) and
+  Obsidian PID; the guest `wl-paste` returned `probe-text`, no new compositor
+  start was logged, and animated GIF regions resumed (53,834 changed pixels
+  between 1 s-apart screenshots).
+- Explicit Back/finish stopped the compositor (`compositor thread stopped`) and
+  removed `wayland-0`, confirming the stop path still cleans up.
+
 ### Surface resize/rotation and detach/reattach — implemented
 
 **Chosen method**

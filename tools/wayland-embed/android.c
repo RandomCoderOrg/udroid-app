@@ -125,6 +125,14 @@ android_output_repaint(struct weston_output *output_base)
 
 	pixman_region32_init(&damage);
 	weston_output_flush_damage_for_primary_plane(output_base, &damage);
+	if (!backend->window) {
+		/* No Android surface is attached. Leave the frame incomplete
+		 * (without arming finish_frame_timer) so clients stop receiving
+		 * frame callbacks and the backgrounded preview goes idle.
+		 * update_surface() resumes with finish_frame + full damage. */
+		pixman_region32_fini(&damage);
+		return 0;
+	}
 	had_damage = pixman_region32_not_empty(&damage);
 	ec->renderer->repaint_output(&output->base, &damage, output->renderbuffer);
 	pixman_region32_fini(&damage);
@@ -443,8 +451,17 @@ udroid_android_backend_update_surface(ANativeWindow *window, int width, int heig
 		if (b->window)
 			ANativeWindow_release(b->window);
 		b->window = window;
-		if (window && have_output)
+		if (window && have_output) {
+			struct weston_output *output = &b->output->base;
+
 			b->output->needs_full_present = true;
+			weston_output_damage(output);
+			if (output->repaint_status ==
+			    REPAINT_AWAITING_COMPLETION)
+				weston_output_finish_frame(
+					output, NULL,
+					WP_PRESENTATION_FEEDBACK_INVALID);
+		}
 	}
 
 	if (b->window) {
@@ -455,11 +472,8 @@ udroid_android_backend_update_surface(ANativeWindow *window, int width, int heig
 		return;
 	if (b->output->base.current_mode &&
 	    b->output->base.current_mode->width == width &&
-	    b->output->base.current_mode->height == height) {
-		if (window_changed && window)
-			weston_output_schedule_repaint(&b->output->base);
+	    b->output->base.current_mode->height == height)
 		return;
-	}
 
 	memset(&mode, 0, sizeof(mode));
 	mode.width = width;
