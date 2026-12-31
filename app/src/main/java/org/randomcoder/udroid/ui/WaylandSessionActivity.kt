@@ -313,6 +313,15 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                 override fun onWaylandTextAction(action: Int) {
                     runtimeService?.waylandTextAction(action)
                 }
+
+                override fun onWaylandImeContent(imagePath: String, imageMime: String) {
+                    val service = runtimeService ?: return
+                    service.waylandSetClipboardContent(null, null, null, imagePath, imageMime)
+                    service.waylandKey(29, true)
+                    service.waylandKey(47, true)
+                    service.waylandKey(47, false)
+                    service.waylandKey(29, false)
+                }
             },
         )
     }

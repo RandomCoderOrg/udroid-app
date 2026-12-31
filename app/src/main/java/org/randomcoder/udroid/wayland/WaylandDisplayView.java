@@ -1,11 +1,15 @@
 package org.randomcoder.udroid.wayland;
 
+import android.content.ClipDescription;
 import android.content.Context;
 import android.graphics.PixelFormat;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.util.Log;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -19,8 +23,13 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.ExtractedText;
 import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputContentInfo;
 import android.view.inputmethod.InputMethodManager;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 public final class WaylandDisplayView extends SurfaceView implements SurfaceHolder.Callback {
     public enum TouchMode {
@@ -86,7 +95,14 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
         void onWaylandTextDelete(int beforeBytes, int afterBytes);
 
         void onWaylandTextAction(int action);
+
+        void onWaylandImeContent(String imagePath, String imageMime);
     }
+
+    private static final String[] IME_IMAGE_MIME_TYPES = {
+        "image/png", "image/jpeg", "image/gif", "image/webp", "image/*"
+    };
+    private static final long MAX_IME_CONTENT_BYTES = 8L * 1024L * 1024L;
 
     private static final int BUTTON_LEFT = 272;
     private static final int BUTTON_RIGHT = 273;
@@ -1060,6 +1076,77 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
         return type;
     }
 
+    void acceptImeImageContent(InputContentInfo info, int flags, String mime) {
+        final Context appContext = getContext().getApplicationContext();
+        final boolean grantPermission =
+                (flags & InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0;
+        final File directory = new File(appContext.getCacheDir(), "wayland-clipboard");
+        final File destination = new File(directory, "ime." + imeExtension(mime));
+        new Thread(
+                        () -> {
+                            boolean permissionRequested = false;
+                            try {
+                                if (grantPermission) {
+                                    info.requestPermission();
+                                    permissionRequested = true;
+                                }
+                                Uri uri = info.getContentUri();
+                                if (uri == null) return;
+                                if (!directory.exists() && !directory.mkdirs()) return;
+                                InputStream input =
+                                        appContext.getContentResolver().openInputStream(uri);
+                                if (input == null) return;
+                                long total = 0;
+                                try (InputStream stream = input;
+                                        FileOutputStream output =
+                                                new FileOutputStream(destination)) {
+                                    byte[] buffer = new byte[8192];
+                                    int read;
+                                    while ((read = stream.read(buffer)) >= 0) {
+                                        total += read;
+                                        if (total > MAX_IME_CONTENT_BYTES) {
+                                            throw new IllegalStateException(
+                                                    "IME content exceeds size cap");
+                                        }
+                                        output.write(buffer, 0, read);
+                                    }
+                                }
+                                if (total <= 0) {
+                                    destination.delete();
+                                    return;
+                                }
+                                post(
+                                        () -> {
+                                            if (listener != null) {
+                                                listener.onWaylandImeContent(
+                                                        destination.getAbsolutePath(), mime);
+                                            }
+                                        });
+                            } catch (Exception error) {
+                                destination.delete();
+                                Log.w("uDroid-Wayland", "IME content read failed", error);
+                            } finally {
+                                if (permissionRequested) {
+                                    try {
+                                        info.releasePermission();
+                                    } catch (Exception ignored) {
+                                        // Best effort release of the temporary URI grant.
+                                    }
+                                }
+                            }
+                        },
+                        "wayland-ime-content")
+                .start();
+    }
+
+    private static String imeExtension(String mime) {
+        String normalized = mime == null ? "" : mime.toLowerCase(Locale.ROOT);
+        if (normalized.equals("image/gif")) return "gif";
+        if (normalized.equals("image/jpeg") || normalized.equals("image/jpg")) return "jpg";
+        if (normalized.equals("image/webp")) return "webp";
+        return "png";
+    }
+
     private static int mapImeOptions(int actions) {
         return ((actions & (1 << 1)) != 0 ? EditorInfo.IME_ACTION_DONE : EditorInfo.IME_ACTION_NONE)
                 | EditorInfo.IME_FLAG_NO_FULLSCREEN;
@@ -1075,6 +1162,7 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
                 textInputEnabled
                         ? mapImeOptions(availableActions)
                         : (EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_FULLSCREEN);
+        outAttrs.contentMimeTypes = IME_IMAGE_MIME_TYPES;
         outAttrs.initialSelStart = Math.min(cursorChar, surroundingText.length());
         outAttrs.initialSelEnd = Math.min(anchorChar, surroundingText.length());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1270,6 +1358,26 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
                 return true;
             }
             if (view.listener != null) view.listener.onWaylandTextAction(1);
+            return true;
+        }
+
+        @Override
+        public boolean commitContent(InputContentInfo inputContentInfo, int flags, Bundle opts) {
+            if (inputContentInfo == null) return false;
+            ClipDescription description = inputContentInfo.getDescription();
+            if (description == null) return false;
+            String mime = null;
+            for (int i = 0; i < description.getMimeTypeCount(); i++) {
+                String candidate = description.getMimeType(i);
+                if (candidate != null
+                        && candidate.toLowerCase(Locale.ROOT).startsWith("image/")) {
+                    mime = candidate;
+                    break;
+                }
+            }
+            if (mime == null) return false;
+            if (mime.equals("image/*")) mime = "image/png";
+            view.acceptImeImageContent(inputContentInfo, flags, mime);
             return true;
         }
 

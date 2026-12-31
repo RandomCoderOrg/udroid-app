@@ -28,7 +28,8 @@ Wayland session:
 - physical and soft-keyboard input, including raw evdev synthesis for clients
   that do not bind text-input
 - Android soft keyboard/IME composing, preedit cursor/hints, committing,
-  codepoint-aware deletion, actions, and show/hide hints
+  codepoint-aware deletion, actions, show/hide hints, and rich IME content
+  (`commitContent`) for images/GIFs
 - rich clipboard copy/paste (plain text, HTML, URI list, images) in both
   directions, plus primary selection
 - cursor shape requests and client cursor visibility arbitration
@@ -289,6 +290,17 @@ directly (8 MiB cap per clipboard transfer).
   - `done(commit_count)` after each IME-originated batch; client state requests
     are double-buffered and committed on `done`
   - `show_input_panel`/`hide_input_panel` request Android keyboard show/hide.
+- Android rich IME content (`InputConnection.commitContent`):
+  - `EditorInfo.contentMimeTypes` advertises `image/png`, `image/jpeg`,
+    `image/gif`, `image/webp`, and `image/*` so Gboard enables its image/GIF
+    picker instead of showing "This app does not support Images here".
+  - `WaylandInputConnection.commitContent` requests temporary URI read
+    permission when flagged, copies the image to `cache/wayland-clipboard/
+    ime.<ext>` (8 MiB cap) on a background thread, then publishes it as a
+    Wayland clipboard selection and synthesizes `Ctrl+V` (evdev Ctrl+V) to the
+    focused client. Wayland text-input v3 has no binary commit event, so this
+    paste emulation lets clipboard-aware editors (e.g. Zim/GTK text views)
+    insert the image/GIF inline.
 - v1 support: `preedit_styling`, `preedit_cursor` (byte index),
   `preedit_string`, `commit_string`, `delete_surrounding_text`, `keysym`
   (Return for action). `weston-editor` validates the v1 path.
@@ -323,6 +335,13 @@ directly (8 MiB cap per clipboard transfer).
     `commit("😀")` -> `text_commit text="😀"`;
     `deleteSurroundingTextInCodePoints(1,0)` -> `text_delete before=4 after=0`;
     `performEditorAction` -> `text_action action=1`.
+  - Gboard GIF picker: before the bridge change the GIF tab reported "This
+    app does not support Images here"; after declaring `contentMimeTypes` and
+    implementing `commitContent`, the GIF grid loaded normally. Selecting a
+    GIF produced a 44,308-byte `cache/wayland-clipboard/ime.gif`, then the
+    synthesized paste made Zim save
+    `Notes/Home/pasted_image_261231_115734.png` and render the GIF inline in
+    the note next to existing text and images.
 
 **Known limitations**
 
@@ -332,6 +351,10 @@ directly (8 MiB cap per clipboard transfer).
   reopen the keyboard with the header `Keys` button (intentional escape hatch).
 - IME language notifications and client-provided preedit style variants other
   than the default WHOLE underline are not surfaced to Android.
+- IME image/GIF `commitContent` uses clipboard + `Ctrl+V` emulation because
+  text-input v3 has no binary payload event; clients that do not handle
+  `Ctrl+V` paste will not receive the media. The temporary image is capped at
+  8 MiB and replaces the current Wayland clipboard selection.
 
 ### Rich clipboard, images, and primary selection — implemented
 
