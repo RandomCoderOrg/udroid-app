@@ -18,6 +18,7 @@
 #include "udroid_cursor_shape.h"
 #include "udroid_input_gestures.h"
 #include "udroid_primary_selection.h"
+#include "udroid_fractional_scale.h"
 #include "udroid_text_input.h"
 
 #define LOG_TAG "uDroid-Wayland"
@@ -158,6 +159,7 @@ weston_backend_start(struct uwayland_backend *backend,
 		udroid_cursor_shape_init(ec);
 		udroid_input_gestures_init(ec, seat);
 	}
+	udroid_fractional_scale_init(ec);
 	return true;
 
 fail:
@@ -186,6 +188,7 @@ weston_backend_stop(struct uwayland_backend *backend)
 		udroid_guest_drag_cleanup();
 		udroid_wayland_host_drag_cleanup();
 		udroid_input_gestures_shutdown();
+		udroid_fractional_scale_shutdown();
 		udroid_cursor_shape_shutdown();
 		udroid_text_input_shutdown();
 		udroid_primary_selection_shutdown();

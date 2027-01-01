@@ -52,14 +52,16 @@ require_text "tools/wayland-embed/backend_registry.c" 'uwayland_backend_weston_o
 
 for file in \
     backend_weston.c android.c clipboard.c drag.c guest_drag.c \
-    primary_selection.c text_input.c cursor_shape.c input_gestures.c; do
+    primary_selection.c text_input.c cursor_shape.c input_gestures.c \
+    fractional_scale.c; do
     require_file "tools/wayland-embed/backends/weston/$file"
 done
 
 for patch in \
     0001-android-embed.patch \
     0002-host-drag-source.patch \
-    0003-guest-drag-hooks.patch; do
+    0003-guest-drag-hooks.patch \
+    0004-fractional-output-scale.patch; do
     require_file "patches/weston/$patch"
 done
 
@@ -96,7 +98,11 @@ require_text "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandS
 require_text "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandServerService.kt" 'nativeSetOutputConfig'
 require_text "tools/wayland-embed/backends/weston/android.c" 'weston_head_set_physical_size'
 require_text "tools/wayland-embed/backends/weston/android.c" 'weston_output_mode_set_native'
-require_text "tools/wayland-embed/backends/weston/android.c" 'weston_coord_global_from_output_point'
+require_text "tools/wayland-embed/backends/weston/android.c" 'android_surface_to_global'
+require_text "tools/wayland-embed/backends/weston/android.c" 'android_present_to_buffer'
+require_text "tools/wayland-embed/backends/weston/fractional_scale.c" 'wp_fractional_scale_manager_v1_interface'
+require_text "tools/wayland-embed/backends/weston/fractional_scale.c" 'wp_fractional_scale_v1_send_preferred_scale'
+require_text "tools/wayland-embed/meson.build" 'fractional-scale-v1-protocol.c'
 
 require_file "tools/wayland-probe-client/udroid-wayland-probe.c"
 require_file "tools/build-wayland-probe-client.sh"

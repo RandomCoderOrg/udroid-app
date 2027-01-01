@@ -78,7 +78,7 @@ class WaylandProbeTest(unittest.TestCase):
         line = (
             "01-01 12:51:38.657 I/uDroid-Wayland(18792): "
             "android output: scale=1 densityDpi=0 mode=720x1519 "
-            "logical=720x1519 head=0x0mm\n"
+            "logical=720x1519 head=0x0mm fractional=1.0000\n"
         )
         configs = WAYLAND_PROBE.parse_output_configs(line)
         self.assertEqual(1, len(configs))
@@ -97,7 +97,7 @@ class WaylandProbeTest(unittest.TestCase):
         line = (
             "01-01 12:51:38.657 I/uDroid-Wayland(18792): "
             "output config: scale=3 densityDpi=420 mode=720x1519 "
-            "logical=240x506 head=44x92mm\n"
+            "logical=274x578 head=44x92mm fractional=2.6250\n"
         )
         configs = WAYLAND_PROBE.parse_output_configs(line)
         self.assertEqual(1, len(configs))
@@ -130,13 +130,15 @@ class WaylandProbeTest(unittest.TestCase):
                 "output_geometry x=0 y=0 width_mm=61 height_mm=129 make=uDroid model=Android transform=0",
                 "output_scale factor=2",
                 "output_mode flags=3 width=720 height=1519 refresh=60000",
-                "render logical=360x759 scale=2 buffer=720x1518",
+                "fractional_preferred scale=225",
+                "render logical=384x810 scale=2 buffer=768x1620",
             ]
         )
         meta = WAYLAND_PROBE.parse_output_metadata(log)
         self.assertEqual(2, meta["scale"])
         self.assertEqual(61, meta["head_width_mm"])
-        self.assertEqual(360, meta["logical_width"])
+        self.assertEqual(384, meta["logical_width"])
+        self.assertEqual(225, meta["fractional_preferred"])
         self.assertEqual(
             [], WAYLAND_PROBE.validate_client_output(meta, "mobile", 300)
         )
@@ -145,11 +147,8 @@ class WaylandProbeTest(unittest.TestCase):
         )
         desktop_log = log.replace("factor=2", "factor=1").replace(
             "width_mm=61 height_mm=129", "width_mm=0 height_mm=0"
-        ).replace(
-            "output_mode flags=3 width=720 height=1519",
-            "output_mode flags=3 width=720 height=1519",
-        ).replace(
-            "render logical=360x759 scale=2 buffer=720x1518",
+        ).replace("fractional_preferred scale=225", "fractional_preferred scale=120").replace(
+            "render logical=384x810 scale=2 buffer=768x1620",
             "render logical=720x1519 scale=1 buffer=720x1519",
         )
         desktop_meta = WAYLAND_PROBE.parse_output_metadata(desktop_log)

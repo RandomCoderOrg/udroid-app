@@ -18,6 +18,7 @@
 #include <string.h>
 #include <time.h>
 
+#include <math.h>
 #include <libweston/libweston.h>
 #include <wayland-server-protocol.h>
 #include <libweston/backend.h>
@@ -33,6 +34,7 @@
 #include "presentation-time-server-protocol.h"
 #include "backend_weston.h"
 #include "uwayland_bridge.h"
+#include "udroid_fractional_scale.h"
 
 #define DEFAULT_OUTPUT_REPAINT_REFRESH 60000 /* mHz */
 
@@ -66,6 +68,7 @@ struct android_backend {
 	int refresh;
 	int output_scale;
 	int output_density_dpi;
+	double output_fractional_scale;
 	double pointer_x;
 	double pointer_y;
 	bool client_cursor_visible;
@@ -83,6 +86,21 @@ static inline struct android_output *
 to_android_output(struct weston_output *base)
 {
 	return container_of(base, struct android_output, base);
+}
+
+static double
+android_fractional_scale_for_density(int density_dpi)
+{
+	double scale;
+
+	if (density_dpi <= 0)
+		return 1.0;
+	scale = (double) density_dpi / 160.0;
+	if (scale < 1.0)
+		scale = 1.0;
+	if (scale > 4.0)
+		scale = 4.0;
+	return scale;
 }
 
 static int
@@ -159,6 +177,35 @@ android_finish_frame_handler(void *data)
 	return 1;
 }
 
+static void
+android_present_to_buffer(struct android_output *output,
+			  struct android_backend *backend,
+			  const uint8_t *src, int src_stride, int image_width,
+			  int image_height, ANativeWindow_Buffer *buffer)
+{
+	uint8_t *dst = (uint8_t *) buffer->bits;
+	int buffer_width = MIN(buffer->width, buffer->stride);
+	double scale = backend->output_fractional_scale > 0.0 ?
+		backend->output_fractional_scale : 1.0;
+	int rendered_width = (int) ceil((double) output->base.width * scale);
+	int rendered_height = (int) ceil((double) output->base.height * scale);
+	int used_width = MIN(rendered_width, MIN(image_width, buffer_width));
+	int used_height = MIN(rendered_height, MIN(image_height, buffer->height));
+	int row_bytes = MIN(used_width * 4, MIN(buffer->stride * 4, src_stride));
+	int y;
+
+	for (y = 0; y < used_height; y++) {
+		uint8_t *dst_row = dst + y * buffer->stride * 4;
+
+		memcpy(dst_row, src + y * src_stride, row_bytes);
+		if (used_width < buffer_width)
+			memset(dst_row + used_width * 4, 0,
+			       (buffer_width - used_width) * 4);
+	}
+	for (; y < buffer->height; y++)
+		memset(dst + y * buffer->stride * 4, 0, buffer_width * 4);
+}
+
 static int
 android_output_repaint(struct weston_output *output_base)
 {
@@ -203,30 +250,9 @@ android_output_repaint(struct weston_output *output_base)
 			if (lock != 0) {
 				present_result = lock;
 			} else {
-				uint8_t *dst = (uint8_t *) buffer.bits;
-				int buffer_width = MIN(buffer.width, buffer.stride);
-				int used_width = MIN(output_base->width *
-							     output_base->current_scale,
-						     MIN(width, buffer_width));
-				int used_height = MIN(output_base->height *
-							      output_base->current_scale,
-						      MIN(height, buffer.height));
-				int row_bytes = MIN(used_width * 4,
-						    MIN(buffer.stride * 4, src_stride));
-				int y;
-
-				for (y = 0; y < used_height; y++) {
-					uint8_t *dst_row = dst + y * buffer.stride * 4;
-
-					memcpy(dst_row, src + y * src_stride,
-					       row_bytes);
-					if (used_width < buffer_width)
-						memset(dst_row + used_width * 4, 0,
-						       (buffer_width - used_width) * 4);
-				}
-				for (; y < buffer.height; y++)
-					memset(dst + y * buffer.stride * 4, 0,
-					       buffer_width * 4);
+				android_present_to_buffer(output, backend, src,
+							  src_stride, width,
+							  height, &buffer);
 				present_result =
 					ANativeWindow_unlockAndPost(backend->window);
 			}
@@ -427,6 +453,8 @@ udroid_android_backend_init(struct weston_compositor *ec, ANativeWindow *window,
 				b->output_density_dpi = dpi;
 		}
 	}
+	b->output_fractional_scale =
+		android_fractional_scale_for_density(b->output_density_dpi);
 	active_backend_candidate = b;
 	ANativeWindow_acquire(window);
 	ANativeWindow_setBuffersGeometry(window, width, height, WINDOW_FORMAT_RGBX_8888);
@@ -589,30 +617,37 @@ udroid_android_backend_set_output_config(int scale, int density_dpi)
 		return;
 	b->output_scale = scale;
 	b->output_density_dpi = density_dpi;
+	b->output_fractional_scale =
+		android_fractional_scale_for_density(density_dpi);
 	android_backend_update_physical_size(b, b->width, b->height);
 	if (!b->output) {
+		udroid_fractional_scale_set_scale(b->output_fractional_scale);
 		__android_log_print(ANDROID_LOG_INFO, "uDroid-Wayland",
-				    "output config: scale=%d densityDpi=%d head=%dx%dmm",
+				    "output config: scale=%d densityDpi=%d head=%dx%dmm fractional=%.4f",
 				    scale, density_dpi, b->head->base.mm_width,
-				    b->head->base.mm_height);
+				    b->head->base.mm_height,
+				    b->output_fractional_scale);
 		return;
 	}
 	output = &b->output->base;
+	output->fractional_scale = b->output_fractional_scale;
 	mode = b->output->mode;
 	if (weston_output_mode_set_native(output, &mode, scale) < 0) {
 		weston_log("android backend: failed to set output scale %d\n",
 			   scale);
 		return;
 	}
+	udroid_fractional_scale_set_scale(b->output_fractional_scale);
 	b->output->needs_full_present = true;
 	weston_output_damage(output);
 	android_backend_announce_geometry(b);
 	__android_log_print(ANDROID_LOG_INFO, "uDroid-Wayland",
-			    "output config: scale=%d densityDpi=%d mode=%dx%d logical=%dx%d head=%dx%dmm",
+			    "output config: scale=%d densityDpi=%d mode=%dx%d logical=%dx%d head=%dx%dmm fractional=%.4f",
 			    scale, density_dpi, b->output->mode.width,
 			    b->output->mode.height, output->width,
 			    output->height, b->head->base.mm_width,
-			    b->head->base.mm_height);
+			    b->head->base.mm_height,
+			    b->output_fractional_scale);
 }
 
 int
@@ -636,7 +671,10 @@ udroid_android_backend_start_output(struct weston_compositor *ec)
 	output->base.repaint_only_on_capture = false;
 
 	weston_output_set_scale(&output->base, b->output_scale);
+	weston_output_set_fractional_scale(&output->base,
+					    b->output_fractional_scale);
 	weston_output_set_transform(&output->base, WL_OUTPUT_TRANSFORM_NORMAL);
+	udroid_fractional_scale_set_scale(b->output_fractional_scale);
 
 	output->mode.flags = WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED;
 	output->mode.width = b->width;
@@ -666,12 +704,13 @@ udroid_android_backend_start_output(struct weston_compositor *ec)
 		return -1;
 	}
 	__android_log_print(ANDROID_LOG_INFO, "uDroid-Wayland",
-			    "android output: scale=%d densityDpi=%d mode=%dx%d logical=%dx%d head=%dx%dmm",
+			    "android output: scale=%d densityDpi=%d mode=%dx%d logical=%dx%d head=%dx%dmm fractional=%.4f",
 			    output->base.current_scale, b->output_density_dpi,
 			    output->base.current_mode->width,
 			    output->base.current_mode->height,
 			    output->base.width, output->base.height,
-			    b->head->base.mm_width, b->head->base.mm_height);
+			    b->head->base.mm_width, b->head->base.mm_height,
+			    b->output_fractional_scale);
 	return 0;
 }
 
@@ -744,6 +783,17 @@ android_now(void)
 	return ts;
 }
 
+static struct weston_coord_global
+android_surface_to_global(struct android_backend *b, double x, double y)
+{
+	struct weston_coord_global pos;
+	double scale = b->output_fractional_scale > 0.0 ?
+		b->output_fractional_scale : 1.0;
+
+	pos.c = weston_coord(x / scale, y / scale);
+	return pos;
+}
+
 void
 udroid_wayland_pointer_motion_absolute(double x, double y)
 {
@@ -755,8 +805,7 @@ udroid_wayland_pointer_motion_absolute(double x, double y)
 		return;
 	b->pointer_x = MIN(MAX(x, 0.0), (double) b->width);
 	b->pointer_y = MIN(MAX(y, 0.0), (double) b->height);
-	pos = weston_coord_global_from_output_point(b->pointer_x, b->pointer_y,
-						    &b->output->base);
+	pos = android_surface_to_global(b, b->pointer_x, b->pointer_y);
 	ts = android_now();
 	notify_motion_absolute(&b->seat, &ts, pos);
 	notify_pointer_frame(&b->seat);
@@ -839,7 +888,7 @@ touch_coord(struct android_backend *b, double x, double y,
 {
 	x = MIN(MAX(x, 0.0), (double) b->width);
 	y = MIN(MAX(y, 0.0), (double) b->height);
-	*pos = weston_coord_global_from_output_point(x, y, &b->output->base);
+	*pos = android_surface_to_global(b, x, y);
 }
 
 void

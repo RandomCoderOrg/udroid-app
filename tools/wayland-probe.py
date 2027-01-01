@@ -17,6 +17,7 @@ GEOMETRY_RE = re.compile(
 OUTPUT_CONFIG_RE = re.compile(
     r"(?:android output|output config): scale=(\d+) densityDpi=(\d+) "
     r"mode=(\d+)x(\d+) logical=(\d+)x(\d+) head=(\d+)x(\d+)mm"
+    r"(?: fractional=([0-9.]+))?"
 )
 OUTPUT_MODE_RE = re.compile(r'<string name="mode">([^<]+)</string>')
 DENSITY_PROBE_TARGETS = (160, 240, 300, 420)
@@ -99,20 +100,36 @@ def expected_output_profile(mode, density_dpi):
     return 1, 0
 
 
+def expected_fractional_scale(mode, density_dpi):
+    if mode != "mobile":
+        return 1.0
+    normalized = max(1, int(density_dpi))
+    return max(1.0, min(4.0, normalized / 160.0))
+
+
+def expected_logical_size(mode, pixels, density_dpi):
+    if mode != "mobile":
+        return pixels
+    normalized = max(1, int(density_dpi))
+    return max(1, (pixels * 160) // normalized)
+
+
 def parse_output_configs(text):
     configs = []
     for match in OUTPUT_CONFIG_RE.finditer(text):
-        values = tuple(int(value) for value in match.groups())
+        values = tuple(match.groups())
+        fractional = float(values[8]) if values[8] is not None else None
         configs.append(
             {
-                "scale": values[0],
-                "density": values[1],
-                "mode_width": values[2],
-                "mode_height": values[3],
-                "logical_width": values[4],
-                "logical_height": values[5],
-                "head_width_mm": values[6],
-                "head_height_mm": values[7],
+                "scale": int(values[0]),
+                "density": int(values[1]),
+                "mode_width": int(values[2]),
+                "mode_height": int(values[3]),
+                "logical_width": int(values[4]),
+                "logical_height": int(values[5]),
+                "head_width_mm": int(values[6]),
+                "head_height_mm": int(values[7]),
+                "fractional": fractional,
             }
         )
     return configs
@@ -121,6 +138,7 @@ def parse_output_configs(text):
 def validate_output_config(config, density_dpi, mode="mobile"):
     violations = []
     expected_scale, expected_density = expected_output_profile(mode, density_dpi)
+    expected_fractional = expected_fractional_scale(mode, density_dpi)
     if config["density"] != expected_density:
         violations.append(
             f"densityDpi {config['density']} != {expected_density}"
@@ -129,13 +147,19 @@ def validate_output_config(config, density_dpi, mode="mobile"):
         violations.append(
             f"scale {config['scale']} != {expected_scale}"
         )
-    scale = max(1, config["scale"])
+    if config.get("fractional") is None:
+        violations.append("missing fractional scale")
+    elif abs(config["fractional"] - expected_fractional) > 0.001:
+        violations.append(
+            f"fractional {config['fractional']} != {expected_fractional}"
+        )
     for axis in ("width", "height"):
         mode_pixels = config[f"mode_{axis}"]
         logical = config[f"logical_{axis}"]
-        if logical != mode_pixels // scale:
+        expected_logical = expected_logical_size(mode, mode_pixels, density_dpi)
+        if logical != expected_logical:
             violations.append(
-                f"logical {axis} {logical} != {mode_pixels}//{scale}"
+                f"logical {axis} {logical} != {expected_logical}"
             )
         expected_mm = (
             0
@@ -493,6 +517,7 @@ SWIPE_TOLERANCE = 15.0
 CLIENT_LOG_RE = re.compile(r"logical=(\d+)x(\d+) scale=(\d+) buffer=(\d+)x(\d+)")
 OUTPUT_GEOMETRY_RE = re.compile(r"width_mm=(\d+) height_mm=(\d+)")
 OUTPUT_SCALE_RE = re.compile(r"output_scale factor=(\d+)")
+FRACTIONAL_PREFERRED_RE = re.compile(r"fractional_preferred scale=(\d+)")
 CLIENT_OUTPUT_MODE_RE = re.compile(r"output_mode flags=(\d+) width=(\d+) height=(\d+)")
 POINTER_POS_RE = re.compile(r"pointer_(?:enter|motion)\b.*?x=(-?[\d.]+) y=(-?[\d.]+)")
 TOUCH_DOWN_RE = re.compile(r"touch_down\b.*?id=(-?\d+) x=(-?[\d.]+) y=(-?[\d.]+)")
@@ -584,6 +609,9 @@ def parse_output_metadata(text):
     render = None
     for match in CLIENT_LOG_RE.finditer(text):
         render = match
+    fractional = None
+    for match in FRACTIONAL_PREFERRED_RE.finditer(text):
+        fractional = match
     if geometry:
         meta["head_width_mm"] = int(geometry.group(1))
         meta["head_height_mm"] = int(geometry.group(2))
@@ -598,12 +626,15 @@ def parse_output_metadata(text):
         meta["render_scale"] = int(render.group(3))
         meta["buffer_width"] = int(render.group(4))
         meta["buffer_height"] = int(render.group(5))
+    if fractional:
+        meta["fractional_preferred"] = int(fractional.group(1))
     return meta
 
 
 def validate_client_output(meta, mode, density_dpi):
     violations = []
     expected_scale, _ = expected_output_profile(mode, density_dpi)
+    expected_fractional = expected_fractional_scale(mode, density_dpi)
     required = (
         "scale",
         "head_width_mm",
@@ -615,6 +646,7 @@ def validate_client_output(meta, mode, density_dpi):
         "render_scale",
         "buffer_width",
         "buffer_height",
+        "fractional_preferred",
     )
     missing = [key for key in required if key not in meta]
     if missing:
@@ -623,13 +655,19 @@ def validate_client_output(meta, mode, density_dpi):
         violations.append(f"wl_output.scale {meta['scale']} != {expected_scale}")
     if meta["render_scale"] != expected_scale:
         violations.append(f"render scale {meta['render_scale']} != {expected_scale}")
+    expected_preferred = int(expected_fractional * 120.0 + 0.5)
+    if abs(meta["fractional_preferred"] - expected_preferred) > 1:
+        violations.append(
+            f"fractional preferred {meta['fractional_preferred']} != {expected_preferred}"
+        )
     scale = max(1, meta["scale"])
     for axis in ("width", "height"):
         mode_pixels = meta[f"mode_{axis}"]
         logical = meta[f"logical_{axis}"]
-        if logical != mode_pixels // scale:
+        expected_logical = expected_logical_size(mode, mode_pixels, density_dpi)
+        if logical != expected_logical:
             violations.append(
-                f"client logical {axis} {logical} != {mode_pixels}//{scale}"
+                f"client logical {axis} {logical} != {expected_logical}"
             )
         if meta[f"buffer_{axis}"] != logical * scale:
             violations.append(
@@ -953,7 +991,7 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
     if not physical_density:
         raise RuntimeError(f"Could not parse wm density output: {wm_density.strip()}")
     density = parse_override_density(wm_density) or physical_density
-    scale = expected_output_profile(mode, density)[0]
+    fractional_scale = expected_fractional_scale(mode, density)
     deploy_probe_client(package, serial, rootfs, client_path)
     original_clipboard = read_android_clipboard(package, serial)
     probe_broadcast(package, serial, "clipboard_set", text="probe-sentinel-clipboard")
@@ -1001,8 +1039,8 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
             "pointer delta",
             (pos2[0] - pos1[0], pos2[1] - pos1[1]),
             (
-                (pointer_tap2[0] - pointer_tap1[0]) / scale,
-                (pointer_tap2[1] - pointer_tap1[1]) / scale,
+                (pointer_tap2[0] - pointer_tap1[0]) / fractional_scale,
+                (pointer_tap2[1] - pointer_tap1[1]) / fractional_scale,
             ),
         )
 
@@ -1041,8 +1079,8 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
             "touch delta",
             (t2[0] - t1[0], t2[1] - t1[1]),
             (
-                (touch_tap2[0] - touch_tap1[0]) / scale,
-                (touch_tap2[1] - touch_tap1[1]) / scale,
+                (touch_tap2[0] - touch_tap1[0]) / fractional_scale,
+                (touch_tap2[1] - touch_tap1[1]) / fractional_scale,
             ),
         )
         base = len(log)
@@ -1078,8 +1116,8 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
             "touch swipe delta",
             (motions[-1][3] - downs[-1][3], motions[-1][4] - downs[-1][4]),
             (
-                (swipe_end[0] - swipe_start[0]) / scale,
-                (swipe_end[1] - swipe_start[1]) / scale,
+                (swipe_end[0] - swipe_start[0]) / fractional_scale,
+                (swipe_end[1] - swipe_start[1]) / fractional_scale,
             ),
             tolerance=SWIPE_TOLERANCE,
         )
@@ -1163,7 +1201,7 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
         assert_close(
             "host drag enter",
             enter_pos,
-            (drag1[0] / scale, drag1[1] / scale),
+            (drag1[0] / fractional_scale, drag1[1] / fractional_scale),
         )
         base = len(log)
         probe_broadcast(package, serial, "drag_move", x=drag2[0], y=drag2[1])
@@ -1181,7 +1219,7 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
         assert_close(
             "host drag motion",
             motion_pos,
-            (drag2[0] / scale, drag2[1] / scale),
+            (drag2[0] / fractional_scale, drag2[1] / fractional_scale),
         )
         base = len(log)
         probe_broadcast(
@@ -1259,7 +1297,7 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
             f"compositor restarted during protocol probe: {pids_before} -> {pids_final}"
         )
     print(
-        f"Wayland protocol probe passed ({mode} scaling {scale}x): "
+        f"Wayland protocol probe passed ({mode} scaling {fractional_scale:.3f}x): "
         "output/touch/pointer/keyboard/IME/clipboard/cursor/host-drag/guest-drag; "
         f"compositor PID {pids_final[0]} unchanged"
     )

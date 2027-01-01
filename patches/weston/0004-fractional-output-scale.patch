@@ -1,0 +1,197 @@
+--- a/include/libweston/libweston.h
++++ b/include/libweston/libweston.h
+@@ -619,6 +619,8 @@
+ 	uint32_t transform;
+ 	int32_t native_scale;
+ 	int32_t current_scale;
++	/** Fractional logical-to-physical scale; 0 uses current_scale. */
++	double fractional_scale;
+ 	int32_t original_scale;
+ 
+ 	struct weston_mode *native_mode;
+@@ -2694,6 +2696,10 @@
+ void
+ weston_output_set_scale(struct weston_output *output,
+ 			int32_t scale);
++
++void
++weston_output_set_fractional_scale(struct weston_output *output,
++				   double fractional_scale);
+ 
+ void
+ weston_output_set_transform(struct weston_output *output,
+--- a/include/libweston/matrix.h
++++ b/include/libweston/matrix.h
+@@ -109,6 +109,11 @@
+ 			     enum wl_output_transform transform,
+ 			     int x, int y, int width, int height,
+ 			     int scale);
++void
++weston_matrix_init_transform_scale(struct weston_matrix *matrix,
++				   enum wl_output_transform transform,
++				   int x, int y, int width, int height,
++				   double scale);
+ 
+ static inline struct weston_coord __attribute__ ((warn_unused_result))
+ weston_coord_from_fixed(wl_fixed_t x, wl_fixed_t y)
+--- a/shared/matrix.c
++++ b/shared/matrix.c
+@@ -534,10 +534,10 @@
+ }
+ 
+ WL_EXPORT void
+-weston_matrix_init_transform(struct weston_matrix *matrix,
+-			     enum wl_output_transform transform,
+-			     int x, int y, int width, int height,
+-			     int scale)
++weston_matrix_init_transform_scale(struct weston_matrix *matrix,
++				   enum wl_output_transform transform,
++				   int x, int y, int width, int height,
++				   double scale)
+ {
+ 	weston_matrix_init(matrix);
+ 
+@@ -578,5 +578,15 @@
+ 		break;
+ 	}
+ 
+-	weston_matrix_scale(matrix, scale, scale, 1);
++	weston_matrix_scale(matrix, (float) scale, (float) scale, 1);
++}
++
++WL_EXPORT void
++weston_matrix_init_transform(struct weston_matrix *matrix,
++			     enum wl_output_transform transform,
++			     int x, int y, int width, int height,
++			     int scale)
++{
++	weston_matrix_init_transform_scale(matrix, transform, x, y, width,
++					   height, (double) scale);
+ }
+--- a/libweston/compositor.c
++++ b/libweston/compositor.c
+@@ -2510,7 +2510,45 @@
+ 	case WL_OUTPUT_TRANSFORM_FLIPPED_270:
+ 		*width_out = height / scale;
+ 		*height_out = width / scale;
++		break;
++	default:
++		assert(0 && "invalid transform");
++	}
++}
++
++static void
++convert_size_by_transform_scale_fractional(int32_t *width_out,
++					   int32_t *height_out,
++					   int32_t width, int32_t height,
++					   uint32_t transform,
++					   double scale)
++{
++	int32_t logical_width;
++	int32_t logical_height;
++
++	assert(scale > 0.0);
++	logical_width = (int32_t) (width / scale);
++	logical_height = (int32_t) (height / scale);
++	if (logical_width < 1)
++		logical_width = 1;
++	if (logical_height < 1)
++		logical_height = 1;
++
++	switch (transform) {
++	case WL_OUTPUT_TRANSFORM_NORMAL:
++	case WL_OUTPUT_TRANSFORM_180:
++	case WL_OUTPUT_TRANSFORM_FLIPPED:
++	case WL_OUTPUT_TRANSFORM_FLIPPED_180:
++		*width_out = logical_width;
++		*height_out = logical_height;
+ 		break;
++	case WL_OUTPUT_TRANSFORM_90:
++	case WL_OUTPUT_TRANSFORM_270:
++	case WL_OUTPUT_TRANSFORM_FLIPPED_90:
++	case WL_OUTPUT_TRANSFORM_FLIPPED_270:
++		*width_out = logical_height;
++		*height_out = logical_width;
++		break;
+ 	default:
+ 		assert(0 && "invalid transform");
+ 	}
+@@ -7335,10 +7373,12 @@
+ {
+ 	weston_output_dirty_paint_nodes(output);
+ 
+-	weston_matrix_init_transform(&output->matrix, output->transform,
+-				     output->pos.c.x, output->pos.c.y,
+-				     output->width, output->height,
+-				     output->current_scale);
++	weston_matrix_init_transform_scale(
++		&output->matrix, output->transform,
++		output->pos.c.x, output->pos.c.y,
++		output->width, output->height,
++		output->fractional_scale > 0.0 ?
++			output->fractional_scale : output->current_scale);
+ 
+ 	weston_matrix_invert(&output->inverse_matrix, &output->matrix);
+ }
+@@ -7350,10 +7390,18 @@
+ 	output->native_scale = scale;
+ 	assert(output->current_scale > 0);
+ 
+-	convert_size_by_transform_scale(&output->width, &output->height,
+-					output->current_mode->width,
+-					output->current_mode->height,
+-					transform, scale);
++	if (output->fractional_scale > 0.0)
++		convert_size_by_transform_scale_fractional(
++			&output->width, &output->height,
++			output->current_mode->width,
++			output->current_mode->height,
++			transform, output->fractional_scale);
++	else
++		convert_size_by_transform_scale(
++			&output->width, &output->height,
++			output->current_mode->width,
++			output->current_mode->height,
++			transform, scale);
+ }
+ 
+ static void
+@@ -7741,6 +7789,30 @@
+ 		return;
+ 
+ 	output->current_scale = scale;
++	weston_mode_switch_finish(output, false, true);
++	wl_signal_emit(&output->compositor->output_resized_signal, output);
++}
++
++/** Sets a fractional output scale while keeping current_scale as the integer
++ * wl_output.scale fallback. A non-positive value restores integer scaling.
++ *
++ * \ingroup output
++ */
++WL_EXPORT void
++weston_output_set_fractional_scale(struct weston_output *output,
++				   double fractional_scale)
++{
++	if (!output)
++		return;
++	if (fractional_scale <= 0.0)
++		fractional_scale = 0.0;
++	if (output->fractional_scale == fractional_scale)
++		return;
++	if (!output->enabled) {
++		output->fractional_scale = fractional_scale;
++		return;
++	}
++	output->fractional_scale = fractional_scale;
+ 	weston_mode_switch_finish(output, false, true);
+ 	wl_signal_emit(&output->compositor->output_resized_signal, output);
+ }
+@@ -8137,6 +8209,7 @@
+ 	 * for checking if an output was properly configured
+ 	 */
+ 	output->current_scale = 0;
++	output->fractional_scale = 0.0;
+ 	/* Can't use -1 on uint32_t and 0 is valid enum value */
+ 	output->transform = UINT32_MAX;
+ 

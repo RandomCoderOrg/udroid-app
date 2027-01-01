@@ -133,6 +133,8 @@ $SCANNER client-header "$PROTOCOLS_DIR/unstable/text-input/text-input-unstable-v
 $SCANNER private-code "$PROTOCOLS_DIR/unstable/text-input/text-input-unstable-v3.xml" "$GEN/text-input-unstable-v3-protocol.c"
 $SCANNER client-header "$PROTOCOLS_DIR/staging/cursor-shape/cursor-shape-v1.xml" "$GEN/cursor-shape-v1-client-protocol.h"
 $SCANNER private-code "$PROTOCOLS_DIR/staging/cursor-shape/cursor-shape-v1.xml" "$GEN/cursor-shape-v1-protocol.c"
+$SCANNER client-header "$PROTOCOLS_DIR/staging/fractional-scale/fractional-scale-v1.xml" "$GEN/fractional-scale-v1-client-protocol.h"
+$SCANNER private-code "$PROTOCOLS_DIR/staging/fractional-scale/fractional-scale-v1.xml" "$GEN/fractional-scale-v1-protocol.c"
 
 cat > "$GEN/libwayland-client-stub.c" <<'STUB_EOF'
 #include <stdint.h>
@@ -205,6 +207,7 @@ STUB_EOF
     "$GEN/xdg-shell-protocol.c" \
     "$GEN/text-input-unstable-v3-protocol.c" \
     "$GEN/cursor-shape-v1-protocol.c" \
+    "$GEN/fractional-scale-v1-protocol.c" \
     "$GEN/libwayland-client.so.0" \
     -o "$OUT_ROOT/udroid-wayland-probe"
 

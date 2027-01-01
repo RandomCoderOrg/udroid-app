@@ -1,5 +1,7 @@
 package org.randomcoder.udroid.wayland
 
+import java.util.Locale
+
 /** Output scaling profile for the embedded Wayland display. */
 enum class WaylandOutputMode(val storageValue: String) {
     DESKTOP("desktop"),
@@ -15,6 +17,7 @@ enum class WaylandOutputMode(val storageValue: String) {
 data class WaylandOutputProfile(
     val scale: Int,
     val densityDpi: Int,
+    val fractionalScale: Double,
 )
 
 /** Maps the selected output profile to Wayland output scale and physical metadata. */
@@ -30,12 +33,28 @@ object WaylandOutputScale {
 
     fun profileFor(mode: WaylandOutputMode, densityDpi: Int): WaylandOutputProfile =
         when (mode) {
-            WaylandOutputMode.DESKTOP -> WaylandOutputProfile(MIN_SCALE, 0)
+            WaylandOutputMode.DESKTOP -> WaylandOutputProfile(MIN_SCALE, 0, 1.0)
             WaylandOutputMode.MOBILE -> {
                 val dpi = normalizeDensityDpi(densityDpi)
-                WaylandOutputProfile(scaleForDensityDpi(dpi), dpi)
+                WaylandOutputProfile(
+                    scaleForDensityDpi(dpi),
+                    dpi,
+                    fractionalScaleForDensityDpi(dpi),
+                )
             }
         }
+
+    fun fractionalScaleForDensityDpi(densityDpi: Int): Double {
+        if (densityDpi <= 0) return 1.0
+        return (densityDpi.toDouble() / REFERENCE_DENSITY_DPI)
+            .coerceIn(1.0, MAX_SCALE.toDouble())
+    }
+
+    fun formatScale(scale: Double): String =
+        String.format(Locale.US, "%.3f", scale)
+            .trimEnd('0')
+            .trimEnd('.')
+            .takeIf { it.isNotEmpty() } ?: "1"
 
     fun scaleForDensityDpi(densityDpi: Int): Int {
         val dpi = normalizeDensityDpi(densityDpi)

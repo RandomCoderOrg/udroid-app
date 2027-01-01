@@ -65,6 +65,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private var surfaceHeight = 0
     private var outputDensityDpi = 0
     private var outputScale = 1
+    private var outputFractionalScale = 1.0
     private var outputMode = WaylandOutputMode.DESKTOP
     private val outputModeStore by lazy { WaylandOutputModeStore(this) }
     private var startRequested = false
@@ -585,6 +586,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         val profile = WaylandOutputScale.profileFor(outputMode, density)
         outputScale = profile.scale
         outputDensityDpi = profile.densityDpi
+        outputFractionalScale = profile.fractionalScale
         runtimeService?.configureWaylandOutput(outputScale, outputDensityDpi)
     }
 
@@ -599,7 +601,8 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private fun outputProfileLabel(): String =
         when (outputMode) {
             WaylandOutputMode.DESKTOP -> "Desktop"
-            WaylandOutputMode.MOBILE -> "Mobile ${outputScale}×"
+            WaylandOutputMode.MOBILE ->
+                "Mobile ${WaylandOutputScale.formatScale(outputFractionalScale)}×"
         }
 
     override fun onResume() {

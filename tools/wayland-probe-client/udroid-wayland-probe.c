@@ -27,6 +27,7 @@
 #include "xdg-shell-client-protocol.h"
 #include "text-input-unstable-v3-client-protocol.h"
 #include "cursor-shape-v1-client-protocol.h"
+#include "fractional-scale-v1-client-protocol.h"
 
 /* cursor-shape-v1 references this tablet interface; the probe never uses it. */
 const struct wl_interface zwp_tablet_tool_v2_interface = {
@@ -69,6 +70,8 @@ struct probe_state {
 	struct zwp_text_input_v3 *text_input;
 	struct wp_cursor_shape_manager_v1 *cursor_shape_manager;
 	struct wp_cursor_shape_device_v1 *cursor_shape_device;
+	struct wp_fractional_scale_manager_v1 *fractional_scale_manager;
+	struct wp_fractional_scale_v1 *fractional_scale;
 
 	struct probe_offer *offers[16];
 	struct probe_offer *drag_offer;
@@ -441,6 +444,12 @@ set_cursor_for_serial(uint32_t serial)
 	wl_pointer_set_cursor(state.pointer, serial, state.cursor_surface, 0, 0);
 	probe_log("pointer_cursor_set serial=%u", serial);
 	if (state.cursor_shape_device) {
+		wp_cursor_shape_device_v1_set_shape(
+			state.cursor_shape_device, serial,
+			WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT);
+		wp_cursor_shape_device_v1_set_shape(
+			state.cursor_shape_device, serial,
+			WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
 		wp_cursor_shape_device_v1_set_shape(
 			state.cursor_shape_device, serial,
 			WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT);
@@ -1264,6 +1273,21 @@ static const struct zwp_text_input_v3_listener text_input_listener = {
 };
 
 static void
+fractional_scale_handle_preferred_scale(void *data,
+					struct wp_fractional_scale_v1 *object,
+					uint32_t scale)
+{
+	(void) data;
+	(void) object;
+	probe_log("fractional_preferred scale=%u", scale);
+}
+
+static const struct wp_fractional_scale_v1_listener
+fractional_scale_listener = {
+	.preferred_scale = fractional_scale_handle_preferred_scale,
+};
+
+static void
 registry_handle_global(void *data, struct wl_registry *registry,
 		       uint32_t name, const char *interface, uint32_t version)
 {
@@ -1312,6 +1336,11 @@ registry_handle_global(void *data, struct wl_registry *registry,
 		state.cursor_shape_manager = wl_registry_bind(
 			registry, name, &wp_cursor_shape_manager_v1_interface,
 			version < 1 ? version : 1);
+	} else if (strcmp(interface,
+			  wp_fractional_scale_manager_v1_interface.name) == 0) {
+		state.fractional_scale_manager = wl_registry_bind(
+			registry, name, &wp_fractional_scale_manager_v1_interface,
+			1);
 	}
 }
 
@@ -1362,6 +1391,14 @@ setup_surface(void)
 		state.cursor_shape_device =
 			wp_cursor_shape_manager_v1_get_pointer(
 				state.cursor_shape_manager, state.pointer);
+	}
+	if (state.fractional_scale_manager && !state.fractional_scale) {
+		state.fractional_scale =
+			wp_fractional_scale_manager_v1_get_fractional_scale(
+				state.fractional_scale_manager, state.surface);
+		wp_fractional_scale_v1_add_listener(state.fractional_scale,
+						    &fractional_scale_listener,
+						    NULL);
 	}
 	wl_surface_commit(state.surface);
 	probe_log("surface_created");
@@ -1484,6 +1521,11 @@ main(int argc, char **argv)
 		wl_surface_destroy(state.cursor_surface);
 	if (state.cursor_buffer)
 		wl_buffer_destroy(state.cursor_buffer);
+	if (state.fractional_scale)
+		wp_fractional_scale_v1_destroy(state.fractional_scale);
+	if (state.fractional_scale_manager)
+		wp_fractional_scale_manager_v1_destroy(
+			state.fractional_scale_manager);
 	if (state.surface)
 		wl_surface_destroy(state.surface);
 	if (state.xdg_toplevel)
