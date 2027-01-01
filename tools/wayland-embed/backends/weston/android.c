@@ -19,6 +19,7 @@
 #include <time.h>
 
 #include <libweston/libweston.h>
+#include <wayland-server-protocol.h>
 #include <libweston/backend.h>
 #include <libweston/libweston-internal.h>
 
@@ -63,6 +64,8 @@ struct android_backend {
 	int width;
 	int height;
 	int refresh;
+	int output_scale;
+	int output_density_dpi;
 	double pointer_x;
 	double pointer_y;
 	bool client_cursor_visible;
@@ -80,6 +83,53 @@ static inline struct android_output *
 to_android_output(struct weston_output *base)
 {
 	return container_of(base, struct android_output, base);
+}
+
+static int
+android_mm_for_pixels(int pixels, int density_dpi)
+{
+	if (pixels <= 0)
+		return 0;
+	if (density_dpi <= 0)
+		density_dpi = 160;
+	return (int) ((double) pixels * 25.4 / (double) density_dpi + 0.5);
+}
+
+static void
+android_backend_update_physical_size(struct android_backend *b, int width,
+				     int height)
+{
+	struct weston_head *head;
+
+	if (!b || !b->head)
+		return;
+	head = &b->head->base;
+	weston_head_set_physical_size(
+		head, android_mm_for_pixels(width, b->output_density_dpi),
+		android_mm_for_pixels(height, b->output_density_dpi));
+}
+
+static void
+android_backend_announce_geometry(struct android_backend *b)
+{
+	struct weston_head *head;
+	struct weston_output *output;
+	struct wl_resource *resource;
+	int version;
+
+	if (!b || !b->head || !b->output)
+		return;
+	head = &b->head->base;
+	output = &b->output->base;
+	wl_resource_for_each(resource, &head->resource_list) {
+		wl_output_send_geometry(
+			resource, output->pos.c.x, output->pos.c.y,
+			head->mm_width, head->mm_height, head->subpixel,
+			head->make, head->model, output->transform);
+		version = wl_resource_get_version(resource);
+		if (version >= WL_OUTPUT_DONE_SINCE_VERSION)
+			wl_output_send_done(resource);
+	}
 }
 
 static void
@@ -156,14 +206,29 @@ android_output_repaint(struct weston_output *output_base)
 				present_result = lock;
 			} else {
 				uint8_t *dst = (uint8_t *) buffer.bits;
-				int row_bytes = MIN(width * 4, MIN(buffer.stride * 4, src_stride));
-				int rows = MIN(height, buffer.height);
+				int buffer_width = MIN(buffer.width, buffer.stride);
+				int used_width = MIN(output_base->width *
+							     output_base->current_scale,
+						     MIN(width, buffer_width));
+				int used_height = MIN(output_base->height *
+							      output_base->current_scale,
+						      MIN(height, buffer.height));
+				int row_bytes = MIN(used_width * 4,
+						    MIN(buffer.stride * 4, src_stride));
 				int y;
 
-				for (y = 0; y < rows; y++)
-					memcpy(dst + y * buffer.stride * 4,
-					       src + y * src_stride,
+				for (y = 0; y < used_height; y++) {
+					uint8_t *dst_row = dst + y * buffer.stride * 4;
+
+					memcpy(dst_row, src + y * src_stride,
 					       row_bytes);
+					if (used_width < buffer_width)
+						memset(dst_row + used_width * 4, 0,
+						       (buffer_width - used_width) * 4);
+				}
+				for (; y < buffer.height; y++)
+					memset(dst + y * buffer.stride * 4, 0,
+					       buffer_width * 4);
 				present_result =
 					ANativeWindow_unlockAndPost(backend->window);
 			}
@@ -348,6 +413,22 @@ udroid_android_backend_init(struct weston_compositor *ec, ANativeWindow *window,
 	b->width = width;
 	b->height = height;
 	b->refresh = refresh > 0 ? MIN(refresh, 1000000) : DEFAULT_OUTPUT_REPAINT_REFRESH;
+	b->output_scale = 1;
+	b->output_density_dpi = 160;
+	{
+		const char *scale_value = getenv("UDROID_OUTPUT_SCALE");
+		const char *dpi_value = getenv("UDROID_OUTPUT_DENSITY_DPI");
+		if (scale_value) {
+			int scale = atoi(scale_value);
+			if (scale >= 1 && scale <= 4)
+				b->output_scale = scale;
+		}
+		if (dpi_value) {
+			int dpi = atoi(dpi_value);
+			if (dpi > 0)
+				b->output_density_dpi = dpi;
+		}
+	}
 	active_backend_candidate = b;
 	ANativeWindow_acquire(window);
 	ANativeWindow_setBuffersGeometry(window, width, height, WINDOW_FORMAT_RGBX_8888);
@@ -390,14 +471,12 @@ udroid_android_backend_init(struct weston_compositor *ec, ANativeWindow *window,
 	head->base.backend = &b->base;
 	weston_head_set_connection_status(&head->base, true);
 	weston_head_set_monitor_strings(&head->base, "uDroid", "Android", NULL);
-	/* Virtual output: leave physical size unknown so toolkits use their
-	 * standard 96-DPI fallback rather than interpreting pixels as mm. */
-	weston_head_set_physical_size(&head->base, 0, 0);
 	weston_head_set_supported_eotf_mask(&head->base, WESTON_EOTF_MODE_ALL_MASK);
 	weston_head_set_supported_colorimetry_mask(&head->base,
 						   WESTON_COLORIMETRY_MODE_ALL_MASK);
-	weston_compositor_add_head(ec, &head->base);
 	b->head = head;
+	android_backend_update_physical_size(b, width, height);
+	weston_compositor_add_head(ec, &head->base);
 	return 0;
 
 err:
@@ -484,9 +563,58 @@ udroid_android_backend_update_surface(ANativeWindow *window, int width, int heig
 	mode.height = height;
 	mode.refresh = b->refresh;
 	mode.flags = WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED;
-	if (weston_output_mode_set_native(&b->output->base, &mode, 1) < 0)
+	android_backend_update_physical_size(b, width, height);
+	if (weston_output_mode_set_native(&b->output->base, &mode,
+					  b->output_scale) < 0)
 		weston_log("android backend: failed to resize output to %dx%d\n",
 			   width, height);
+	else
+		android_backend_announce_geometry(b);
+}
+
+void
+udroid_android_backend_set_output_config(int scale, int density_dpi)
+{
+	struct android_backend *b = active_backend;
+	struct weston_output *output;
+	struct weston_mode mode;
+
+	if (!b)
+		return;
+	if (scale < 1)
+		scale = 1;
+	if (scale > 4)
+		scale = 4;
+	if (density_dpi <= 0)
+		density_dpi = 160;
+	if (b->output_scale == scale && b->output_density_dpi == density_dpi)
+		return;
+	b->output_scale = scale;
+	b->output_density_dpi = density_dpi;
+	android_backend_update_physical_size(b, b->width, b->height);
+	if (!b->output) {
+		__android_log_print(ANDROID_LOG_INFO, "uDroid-Wayland",
+				    "output config: scale=%d densityDpi=%d head=%dx%dmm",
+				    scale, density_dpi, b->head->base.mm_width,
+				    b->head->base.mm_height);
+		return;
+	}
+	output = &b->output->base;
+	mode = b->output->mode;
+	if (weston_output_mode_set_native(output, &mode, scale) < 0) {
+		weston_log("android backend: failed to set output scale %d\n",
+			   scale);
+		return;
+	}
+	b->output->needs_full_present = true;
+	weston_output_damage(output);
+	android_backend_announce_geometry(b);
+	__android_log_print(ANDROID_LOG_INFO, "uDroid-Wayland",
+			    "output config: scale=%d densityDpi=%d mode=%dx%d logical=%dx%d head=%dx%dmm",
+			    scale, density_dpi, b->output->mode.width,
+			    b->output->mode.height, output->width,
+			    output->height, b->head->base.mm_width,
+			    b->head->base.mm_height);
 }
 
 int
@@ -509,7 +637,7 @@ udroid_android_backend_start_output(struct weston_compositor *ec)
 	output->base.attach_head = NULL;
 	output->base.repaint_only_on_capture = false;
 
-	weston_output_set_scale(&output->base, 1);
+	weston_output_set_scale(&output->base, b->output_scale);
 	weston_output_set_transform(&output->base, WL_OUTPUT_TRANSFORM_NORMAL);
 
 	output->mode.flags = WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED;
@@ -539,6 +667,13 @@ udroid_android_backend_start_output(struct weston_compositor *ec)
 		b->output = NULL;
 		return -1;
 	}
+	__android_log_print(ANDROID_LOG_INFO, "uDroid-Wayland",
+			    "android output: mode=%dx%d logical=%dx%d scale=%d densityDpi=%d head=%dx%dmm",
+			    output->base.current_mode->width,
+			    output->base.current_mode->height,
+			    output->base.width, output->base.height,
+			    output->base.current_scale, b->output_density_dpi,
+			    b->head->base.mm_width, b->head->base.mm_height);
 	return 0;
 }
 

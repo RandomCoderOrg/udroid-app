@@ -11,6 +11,11 @@ import time
 GEOMETRY_RE = re.compile(
     r"update_surface window=(?:0x0|null|\(nil\)) size=\d+x\d+ \(geometry\)"
 )
+OUTPUT_CONFIG_RE = re.compile(
+    r"output config: scale=(\d+) densityDpi=(\d+) "
+    r"mode=(\d+)x(\d+) logical=(\d+)x(\d+) head=(\d+)x(\d+)mm"
+)
+DENSITY_PROBE_TARGETS = (160, 240, 300, 420)
 FORBIDDEN_LOG_PATTERNS = (
     "ANativeWindow present failed",
     "connect: already connected",
@@ -37,6 +42,75 @@ def parse_physical_size(text):
 def parse_override_size(text):
     match = re.search(r"Override size:\s*(\d+)x(\d+)", text)
     return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def parse_physical_density(text):
+    match = re.search(r"Physical density:\s*(\d+)", text)
+    return int(match.group(1)) if match else None
+
+
+def parse_override_density(text):
+    match = re.search(r"Override density:\s*(\d+)", text)
+    return int(match.group(1)) if match else None
+
+
+def expected_scale_for_density(density_dpi):
+    normalized = max(1, int(density_dpi))
+    return max(1, min(4, (normalized + 80) // 160))
+
+
+def expected_mm_for_pixels(pixels, density_dpi):
+    if pixels <= 0:
+        return 0
+    normalized = max(1, int(density_dpi))
+    return int(pixels * 25.4 / normalized + 0.5)
+
+
+def parse_output_configs(text):
+    configs = []
+    for match in OUTPUT_CONFIG_RE.finditer(text):
+        values = tuple(int(value) for value in match.groups())
+        configs.append(
+            {
+                "scale": values[0],
+                "density": values[1],
+                "mode_width": values[2],
+                "mode_height": values[3],
+                "logical_width": values[4],
+                "logical_height": values[5],
+                "head_width_mm": values[6],
+                "head_height_mm": values[7],
+            }
+        )
+    return configs
+
+
+def validate_output_config(config, density_dpi):
+    violations = []
+    if config["density"] != density_dpi:
+        violations.append(
+            f"densityDpi {config['density']} != {density_dpi}"
+        )
+    expected_scale = expected_scale_for_density(density_dpi)
+    if config["scale"] != expected_scale:
+        violations.append(
+            f"scale {config['scale']} != {expected_scale}"
+        )
+    scale = max(1, config["scale"])
+    for axis in ("width", "height"):
+        mode = config[f"mode_{axis}"]
+        logical = config[f"logical_{axis}"]
+        if logical != mode // scale:
+            violations.append(
+                f"logical {axis} {logical} != {mode}//{scale}"
+            )
+        expected_mm = expected_mm_for_pixels(mode, density_dpi)
+        actual_mm = config[f"head_{axis}_mm"]
+        if actual_mm != expected_mm:
+            violations.append(
+                f"head {axis} {actual_mm}mm != {expected_mm}mm"
+            )
+    return violations
 
 
 def choose_resize_size(width, height):
@@ -183,6 +257,160 @@ def probe_resize(package, serial, timeout):
     )
 
 
+def probe_density(package, serial, timeout):
+    ps_before = adb(
+        ["shell", f"run-as {package} ps -A"],
+        serial=serial,
+        check=False,
+    ).stdout
+    pids_before = compositor_pids(ps_before, package)
+    if not pids_before:
+        raise RuntimeError(
+            "Wayland preview is not running. Open the preview in the dev app first."
+        )
+    activity_state = adb(
+        ["shell", "dumpsys", "activity", "activities"],
+        serial=serial,
+        check=False,
+    ).stdout
+    if not preview_in_foreground(activity_state, package):
+        raise RuntimeError(
+            "Wayland preview must be the foreground activity before running the density probe."
+        )
+
+    wm_density = adb(["shell", "wm", "density"], serial=serial).stdout
+    physical_density = parse_physical_density(wm_density)
+    if not physical_density:
+        raise RuntimeError(f"Could not parse wm density output: {wm_density.strip()}")
+    previous_override = parse_override_density(wm_density)
+    current = previous_override or physical_density
+    active_density = current
+    checked = []
+    try:
+        for target in DENSITY_PROBE_TARGETS:
+            if target == active_density:
+                continue
+            adb(["logcat", "-c"], serial=serial, check=False)
+            adb(["shell", "wm", "density", str(target)], serial=serial)
+            logs = wait_for_logs(
+                lambda text, wanted=target: any(
+                    config["density"] == wanted
+                    for config in parse_output_configs(text)
+                ),
+                serial,
+                timeout,
+            )
+            configs = [
+                config
+                for config in parse_output_configs(logs)
+                if config["density"] == target
+            ]
+            if not configs:
+                raise RuntimeError(
+                    f"no output config applied for density {target}"
+                )
+            violations = validate_output_config(configs[-1], target)
+            for pattern in FORBIDDEN_LOG_PATTERNS:
+                if pattern in logs:
+                    violations.append(f"unexpected log: {pattern}")
+            if violations:
+                raise RuntimeError(
+                    f"density {target} probe failed: " + "; ".join(violations)
+                )
+            active_density = target
+            checked.append(target)
+            pids_now = compositor_pids(
+                adb(
+                    ["shell", f"run-as {package} ps -A"],
+                    serial=serial,
+                    check=False,
+                ).stdout,
+                package,
+            )
+            if pids_now != pids_before:
+                raise RuntimeError(
+                    f"compositor restarted during density change: "
+                    f"{pids_before} -> {pids_now}"
+                )
+    finally:
+        restore_density = previous_override or physical_density
+        if restore_density != active_density:
+            adb(["logcat", "-c"], serial=serial, check=False)
+        if previous_override:
+            adb(
+                ["shell", "wm", "density", str(previous_override)],
+                serial=serial,
+            )
+        else:
+            adb(["shell", "wm", "density", "reset"], serial=serial)
+
+    restore_density = previous_override or physical_density
+    if restore_density == active_density:
+        restore_logs = read_logcat(serial)
+    else:
+        restore_logs = wait_for_logs(
+            lambda text: any(
+                config["density"] == restore_density
+                for config in parse_output_configs(text)
+            ),
+            serial,
+            timeout,
+        )
+    restore_configs = [
+        config
+        for config in parse_output_configs(restore_logs)
+        if config["density"] == restore_density
+    ]
+    if restore_density != active_density:
+        if not restore_configs:
+            raise RuntimeError(
+                f"no output config restored for density {restore_density}"
+            )
+        restore_violations = validate_output_config(restore_configs[-1], restore_density)
+        for pattern in FORBIDDEN_LOG_PATTERNS:
+            if pattern in restore_logs:
+                restore_violations.append(f"unexpected log: {pattern}")
+        if restore_violations:
+            raise RuntimeError(
+                "density restore probe failed: " + "; ".join(restore_violations)
+            )
+    restored_wm = adb(["shell", "wm", "density"], serial=serial).stdout
+    restored_override = parse_override_density(restored_wm)
+    restored_physical = parse_physical_density(restored_wm)
+    if previous_override:
+        if restored_override != previous_override:
+            raise RuntimeError(
+                f"density restore mismatch: expected override {previous_override}, "
+                f"got {restored_override}"
+            )
+    elif restored_override is not None:
+        raise RuntimeError(
+            f"density restore left override {restored_override} instead of reset"
+        )
+    if restored_physical != physical_density:
+        raise RuntimeError(
+            f"physical density changed: {physical_density} -> {restored_physical}"
+        )
+    pids_final = compositor_pids(
+        adb(
+            ["shell", f"run-as {package} ps -A"],
+            serial=serial,
+            check=False,
+        ).stdout,
+        package,
+    )
+    if pids_final != pids_before:
+        raise RuntimeError(
+            f"compositor restarted during density restore: "
+            f"{pids_before} -> {pids_final}"
+        )
+    print(
+        "Wayland density probe passed: "
+        f"{current} -> {', '.join(str(value) for value in checked) or 'unchanged'} "
+        f"-> {restore_density}; compositor PID {pids_final[0]} unchanged"
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", help="ADB device serial")
@@ -190,10 +418,13 @@ def main():
     parser.add_argument("--timeout", type=float, default=10.0)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("resize", help="Exercise same-surface Wayland resize and restore")
+    sub.add_parser("density", help="Exercise Android density -> Wayland output scale changes")
     args = parser.parse_args()
     try:
         if args.command == "resize":
             probe_resize(args.package, args.serial, args.timeout)
+        elif args.command == "density":
+            probe_density(args.package, args.serial, args.timeout)
     except Exception as error:
         print(f"Wayland probe failed: {error}", file=sys.stderr)
         return 1

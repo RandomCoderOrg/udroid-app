@@ -17,6 +17,7 @@ void udroid_android_backend_release_seat(void);
 struct weston_seat *udroid_android_backend_get_seat(void);
 void udroid_android_backend_update_surface(ANativeWindow *window, int width,
 					   int height);
+void udroid_android_backend_set_output_config(int scale, int density_dpi);
 void udroid_wayland_pointer_motion_absolute(double x, double y);
 void udroid_wayland_pointer_motion_relative(double dx, double dy);
 void udroid_wayland_pointer_button(unsigned int button, bool pressed);

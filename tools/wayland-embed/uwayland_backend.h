@@ -27,6 +27,7 @@ struct uwayland_backend_ops {
 		      int width, int height, int refresh);
 	void (*stop)(struct uwayland_backend *backend);
 	void (*update_surface)(ANativeWindow *window, int width, int height);
+	void (*set_output_config)(int scale, int density_dpi);
 
 	void (*pointer_motion_absolute)(double x, double y);
 	void (*pointer_motion_relative)(double dx, double dy);

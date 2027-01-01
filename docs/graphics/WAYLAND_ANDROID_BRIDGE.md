@@ -502,8 +502,9 @@ file on disk and preserve original animated formats such as GIF.
   cache pipe, freezing Zim, Gboard commits, and all new Wayland clients.
 - Debian Trixie ARM64 rootfs + official `Obsidian-1.16.2-arm64.AppImage`
   (extracted, Electron/Wayland with `--no-sandbox --disable-gpu
-  --disable-dev-shm-usage --password-store=basic --force-device-scale-factor=1.0`,
-  software rendering) runs fullscreen in the embedded compositor with a
+  --disable-dev-shm-usage --password-store=basic`, software rendering; no
+  forced `--force-device-scale-factor` so DSF follows `wl_output.scale`) runs
+  fullscreen in the embedded compositor with a
   preconfigured vault. Typing via Gboard/evdev keys and pasting media both
   work; the final media verification used a 31,945-byte, 220x220, 16-frame
   animated GIF (`sha256
@@ -764,8 +765,9 @@ file on disk and preserve original animated formats such as GIF.
   the existing connected window. Verified via an Android display resize:
   `update_surface window=0x0 size=720x1119 (geometry)` followed by restored
   `720x1519` rendered without present failures or connect spam.
-- The virtual output head reports physical size `0,0` (unknown) so clients use
-  their standard DPI fallback rather than treating pixels as millimeters.
+- The virtual output head reports physical dimensions derived from Android
+  density so toolkits have a realistic DPI hint (see the output scaling
+  section below).
 
 **Probe evidence**
 
@@ -782,10 +784,76 @@ file on disk and preserve original animated formats such as GIF.
 
 **Known limitations**
 
-- Dynamic resize changes mode only; `wl_output` scale/transform metadata and
-  fractional scaling/density mapping are not yet sent.
+- Dynamic resize changes mode/logical size; optional fractional scale
+  (`wp_fractional_scale_v1`) and explicit `wl_output.transform` rotation are
+  still follow-up work. Android rotation continues to resize the output mode.
 - Guests may briefly queue old-size buffers during rotation; kiosk shell
   reconfigures them when the new size arrives.
+
+### Output scaling and density mapping — implemented
+
+**Chosen method**
+
+- Android display density is mapped to an integer `wl_output.scale`:
+  `WaylandOutputScale.scaleForDensityDpi()` rounds `densityDpi / 160` to the
+  nearest integer and clamps to `1..4` (160/213 DPI -> 1, 240/300/320 DPI ->
+  2, 400/420/480 DPI -> 3, 560/640+ DPI -> 4).
+- The `:wayland-host` service receives the scale and density through
+  `MESSAGE_OUTPUT_CONFIG` and `WaylandNativeBridge.nativeSetOutputConfig`.
+  Startup values are also passed through `UDROID_OUTPUT_SCALE` /
+  `UDROID_OUTPUT_DENSITY_DPI` before `nativeStart` so the output is created at
+  the correct scale from the first frame.
+  `uwayland_backend_ops.set_output_config` keeps the backend boundary
+  compositor-agnostic.
+- Weston's Android backend sets the output scale before enabling the output
+  and switches it at runtime with `weston_output_mode_set_native(..., scale)`.
+  `weston_mode_switch_finish()` updates the logical output size and emits
+  `wl_output.mode`/`wl_output.scale` events; kiosk shell reflows fullscreen
+  clients. `android.c` additionally sends `wl_output.geometry` updates when
+  the physical size changes.
+- The physical head dimensions are derived from Android `densityDpi`
+  (`mm = pixels * 25.4 / densityDpi`, rounded) rather than pixels treated as
+  millimeters or a fixed 96-DPI fallback. At 720x1519 / 300 DPI the head
+  reports 61x129 mm; at 160 DPI it reports 114x241 mm.
+- Pointer, touch, and host-drag coordinates stay in Android output pixels and
+  are converted with Weston's `weston_coord_global_from_output_point()` (the
+  inverse output transform/scale matrix). Android drag coordinates and IME
+  text/surrounding-text state are unchanged, so input hit-testing follows the
+  scaled logical output.
+- Non-divisible modes are padded: `convert_size_by_transform_scale()` floors
+  logical dimensions (720x1519 at scale 2 -> 360x759 logical, covering
+  720x1518 physical). The Android presenter copies only the covered rectangle
+  and fills the remaining row/column black so stale pixels from a previous
+  scale or resize never leak into the frame.
+- Electron/Chromium guests derive device scale factor from `wl_output.scale`
+  when not overridden. The Debian Trixie Obsidian test guest's local
+  `~/.local/share/applications/obsidian.desktop` and remembered launch record
+  were migrated to remove the legacy `--force-device-scale-factor=1.0`
+  workaround; without it Obsidian creates 2x buffers at 300 DPI and 3x
+  buffers at 420 DPI. Do not pass that flag in Wayland guest launch commands.
+
+**Probe evidence**
+
+- On the Debian Trixie/Obsidian preview (device density 300), startup logs
+  reported `mode=720x1519 logical=360x759 scale=2 densityDpi=300
+  head=61x129mm`; Obsidian switched from a cropped/1x window to a crisp
+  full-width 2x surface after removing the forced scale flag.
+- `tools/wayland-probe.py density` changed `wm density` through 160, 240, 300,
+  and 420, verified the native `output config` log for each target
+  (`scale` 1/2/2/3, logical size, and physical mm), checked for forbidden
+  present/connect/fatal logs, kept the compositor PID unchanged, and restored
+  the previous density override.
+- `tools/wayland-probe.py resize` still passed after the scaling changes
+  (`720x1600 -> 720x1200 -> restored`; compositor PID unchanged).
+- Screenshots at 160/300/420 DPI showed Obsidian re-laying out at 1x/2x/3x
+  while Android system density changed in lockstep.
+
+**Known limitations**
+
+- Scaling is integer-only until `wp_fractional_scale_v1` is available in the
+  embedded Weston server (Weston 14).
+- `wl_output.transform` remains `normal`; Android rotation resizes the output
+  mode rather than rotating the guest output.
 
 ### Wayland application launching — implemented
 
@@ -989,7 +1057,8 @@ relying only on temporary device scripts:
   `WaylandDragMime` (Samsung Files `text/plain` drags advertise
   `text/uri-list` + charset aliases; image/generic file cases; deduplication),
   the `WaylandServerProtocol` message/event numbering and wire key names for
-  input, gestures, text input, clipboard, drag, and resize, and the clipboard
+  input, gestures, text input, clipboard, drag, resize, and output config,
+  `WaylandOutputScale` density/scale/physical-size math, and the clipboard
   provider's file MIME/extension mapping.
 - **Device resize probe**: `tools/wayland-probe.py resize` runs against a dev
   build with the Wayland preview open. It changes `wm size`, waits for the
@@ -999,6 +1068,12 @@ relying only on temporary device scripts:
   appears, then restores the previous size and verifies the restore geometry
   event. `tools/test_wayland_probe.py` unit-tests the parser/analyzer logic
   without a device.
+- **Device density probe**: `tools/wayland-probe.py density` cycles Android
+  `wm density` through 160, 240, 300, and 420, validates each native
+  `output config` line (scale, logical dimensions, physical mm), checks for
+  forbidden logs, asserts the compositor PID stays unchanged, and restores
+  the previous density override. `tools/test_wayland_probe.py` covers the
+  parser/validator helpers.
 - **CI enforcement**: `.github/workflows/android.yml` runs the architecture
   contract, probe-helper unit tests, and existing debug-helper tests on every
   Android build; `testDebugUnitTest` runs the Wayland JVM protocol tests.
@@ -1011,10 +1086,11 @@ previously froze the last presented frame.
 
 - Optionally map guest Wayland drag icon surfaces to Android drag shadows and
   report Android drop results back to guest data sources.
-- Add `wp_fractional_scale_v1`/output transform and Android density mapping.
+- Optionally add `wp_fractional_scale_v1`/output transform after the integer
+  scale baseline (Weston 14 server does not expose fractional scale).
 - Extend the committed probes with device-side guest protocol clients for
   multi-touch, gestures, IME, rich clipboard, drag-and-drop, and cursor
-  visibility beyond the current resize device probe and host/JVM contract
-  tests.
+  visibility beyond the current resize/density device probes and host/JVM
+  contract tests.
 - Continue the deferred hardware-acceleration and GPU buffer import work
   separately after this input/IME/clipboard parity milestone.

@@ -43,6 +43,8 @@ class WaylandServerController(
     private var pendingSurface: Surface? = null
     private var pendingWidth = 0
     private var pendingHeight = 0
+    private var pendingOutputScale = 1
+    private var pendingOutputDensityDpi = 160
     private val readyCallbacks = mutableListOf<(File?) -> Unit>()
     var failureDetail: String? = null
         private set
@@ -380,6 +382,18 @@ class WaylandServerController(
         sendGeometryIfReady()
     }
 
+    fun configureOutput(scale: Int, densityDpi: Int) {
+        val normalizedScale = WaylandOutputScale.normalizeScale(scale)
+        val normalizedDensity = WaylandOutputScale.normalizeDensityDpi(densityDpi)
+        pendingOutputScale = normalizedScale
+        pendingOutputDensityDpi = normalizedDensity
+        if (server == null || pendingStart == null) return
+        sendMessage(WaylandServerProtocol.MESSAGE_OUTPUT_CONFIG) {
+            putInt(WaylandServerProtocol.KEY_OUTPUT_SCALE, normalizedScale)
+            putInt(WaylandServerProtocol.KEY_DENSITY_DPI, normalizedDensity)
+        }
+    }
+
     private fun sendGeometryIfReady() {
         if (server == null || pendingStart == null) return
         sendMessage(WaylandServerProtocol.MESSAGE_GEOMETRY) {
@@ -458,6 +472,8 @@ class WaylandServerController(
                             putInt(WaylandServerProtocol.KEY_WIDTH, request.width)
                             putInt(WaylandServerProtocol.KEY_HEIGHT, request.height)
                             putInt(WaylandServerProtocol.KEY_REFRESH, 60_000)
+                            putInt(WaylandServerProtocol.KEY_OUTPUT_SCALE, pendingOutputScale)
+                            putInt(WaylandServerProtocol.KEY_DENSITY_DPI, pendingOutputDensityDpi)
                         }
                 },
             )

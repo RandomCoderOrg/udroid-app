@@ -36,6 +36,7 @@ internal object WaylandServerProtocol {
     const val MESSAGE_DRAG_MOVE = 31
     const val MESSAGE_DRAG_DROP = 32
     const val MESSAGE_DRAG_CANCEL = 33
+    const val MESSAGE_OUTPUT_CONFIG = 34
 
     const val KEY_RUNTIME_DIRECTORY = "runtime-directory"
     const val KEY_XKB_ROOT = "xkb-root"
@@ -93,6 +94,8 @@ internal object WaylandServerProtocol {
     const val KEY_SHOW = "show"
     const val KEY_VISIBLE = "visible"
     const val KEY_SHAPE = "shape"
+    const val KEY_OUTPUT_SCALE = "output-scale"
+    const val KEY_DENSITY_DPI = "density-dpi"
 
     const val STATE_STARTING = "starting"
     const val STATE_READY = "ready"

@@ -26,6 +26,10 @@ class WaylandServerService : Service() {
     private var activeSurface: Surface? = null
     private var activeWidth = 0
     private var activeHeight = 0
+    private var outputScale = 1
+    private var outputDensityDpi = 160
+    private var appliedOutputScale = 0
+    private var appliedOutputDensityDpi = 0
     private var statusClient: Messenger? = null
     private var bootId: String? = null
 
@@ -153,6 +157,7 @@ class WaylandServerService : Service() {
                     WaylandServerProtocol.MESSAGE_STOP -> handleStop(message)
                     WaylandServerProtocol.MESSAGE_SURFACE -> handleSurface(message)
                     WaylandServerProtocol.MESSAGE_GEOMETRY -> handleGeometry(message)
+                    WaylandServerProtocol.MESSAGE_OUTPUT_CONFIG -> handleOutputConfig(message)
                     WaylandServerProtocol.MESSAGE_POINTER_MOTION -> handlePointerMotion(message)
                     WaylandServerProtocol.MESSAGE_POINTER_MOTION_ABSOLUTE ->
                         handlePointerMotionAbsolute(message)
@@ -277,6 +282,16 @@ class WaylandServerService : Service() {
         val data = message.data
         statusClient = message.replyTo
         bootId = data.getString(WaylandServerProtocol.KEY_BOOT_ID)
+        outputScale =
+            WaylandOutputScale.normalizeScale(
+                data.getInt(WaylandServerProtocol.KEY_OUTPUT_SCALE, outputScale),
+            )
+        outputDensityDpi =
+            WaylandOutputScale.normalizeDensityDpi(
+                data.getInt(WaylandServerProtocol.KEY_DENSITY_DPI, outputDensityDpi),
+            )
+        appliedOutputScale = 0
+        appliedOutputDensityDpi = 0
         val runtimeDirectory =
             requireNotNull(data.getString(WaylandServerProtocol.KEY_RUNTIME_DIRECTORY)) {
                 "Missing Wayland runtime directory"
@@ -310,6 +325,38 @@ class WaylandServerService : Service() {
                 bootId = bootId,
             )
         }
+    }
+
+    private fun handleOutputConfig(message: Message) {
+        val scale =
+            WaylandOutputScale.normalizeScale(
+                message.data.getInt(WaylandServerProtocol.KEY_OUTPUT_SCALE, outputScale),
+            )
+        val density =
+            WaylandOutputScale.normalizeDensityDpi(
+                message.data.getInt(WaylandServerProtocol.KEY_DENSITY_DPI, outputDensityDpi),
+            )
+        if (scale == outputScale && density == outputDensityDpi) return
+        outputScale = scale
+        outputDensityDpi = density
+        if (nativeStarted.get()) applyOutputConfig()
+    }
+
+    private fun applyOutputConfig() {
+        if (!nativeStarted.get()) return
+        if (
+            appliedOutputScale == outputScale &&
+                appliedOutputDensityDpi == outputDensityDpi
+        ) {
+            return
+        }
+        val applied = WaylandNativeBridge.nativeSetOutputConfig(outputScale, outputDensityDpi)
+        if (!applied) {
+            Log.w(TAG, "Could not apply Wayland output config")
+            return
+        }
+        appliedOutputScale = outputScale
+        appliedOutputDensityDpi = outputDensityDpi
     }
 
     private fun prepareRuntime(
@@ -421,6 +468,8 @@ class WaylandServerService : Service() {
         if (!currentSurface.isValid) return
         if (width <= 0 || height <= 0) return
         WaylandNativeBridge.ensureLoaded(this)
+        Os.setenv("UDROID_OUTPUT_SCALE", outputScale.toString(), true)
+        Os.setenv("UDROID_OUTPUT_DENSITY_DPI", outputDensityDpi.toString(), true)
         val started =
             WaylandNativeBridge.nativeStart(
                 currentSurface,
@@ -436,6 +485,7 @@ class WaylandServerService : Service() {
         activeSurface = currentSurface
         activeWidth = width
         activeHeight = height
+        applyOutputConfig()
 
         val socket = WaylandRuntimePaths.displaySocket(this)
         var waited = 0
@@ -463,6 +513,8 @@ class WaylandServerService : Service() {
             activeSurface = null
             activeWidth = 0
             activeHeight = 0
+            appliedOutputScale = 0
+            appliedOutputDensityDpi = 0
             runCatching {
                 val socket = WaylandRuntimePaths.displaySocket(this)
                 if (socket.exists()) socket.delete()

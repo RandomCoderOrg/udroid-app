@@ -42,6 +42,7 @@ class WaylandProtocolContractTest {
                 WaylandServerProtocol.MESSAGE_DRAG_MOVE,
                 WaylandServerProtocol.MESSAGE_DRAG_DROP,
                 WaylandServerProtocol.MESSAGE_DRAG_CANCEL,
+                WaylandServerProtocol.MESSAGE_OUTPUT_CONFIG,
             )
 
         assertEquals((1..messages.size).toList(), messages)
@@ -77,5 +78,7 @@ class WaylandProtocolContractTest {
         assertEquals("html", WaylandServerProtocol.KEY_HTML)
         assertEquals("uri-list", WaylandServerProtocol.KEY_URI_LIST)
         assertEquals("image-path", WaylandServerProtocol.KEY_IMAGE_PATH)
+        assertEquals("output-scale", WaylandServerProtocol.KEY_OUTPUT_SCALE)
+        assertEquals("density-dpi", WaylandServerProtocol.KEY_DENSITY_DPI)
     }
 }

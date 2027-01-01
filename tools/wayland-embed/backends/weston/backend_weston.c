@@ -234,6 +234,7 @@ const struct uwayland_backend_ops uwayland_backend_weston_ops = {
 	.start = weston_backend_start,
 	.stop = weston_backend_stop,
 	.update_surface = weston_backend_update_surface,
+	.set_output_config = udroid_android_backend_set_output_config,
 	.pointer_motion_absolute = udroid_wayland_pointer_motion_absolute,
 	.pointer_motion_relative = udroid_wayland_pointer_motion_relative,
 	.pointer_axis = weston_pointer_axis,

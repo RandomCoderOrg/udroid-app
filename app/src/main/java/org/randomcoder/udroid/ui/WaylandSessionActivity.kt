@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -35,6 +36,7 @@ import org.randomcoder.udroid.runtime.RuntimeSupervisorService
 import org.randomcoder.udroid.wayland.WaylandDisplayView
 import org.randomcoder.udroid.wayland.WaylandDragMime
 import org.randomcoder.udroid.wayland.WaylandEventListener
+import org.randomcoder.udroid.wayland.WaylandOutputScale
 import org.randomcoder.udroid.wayland.WaylandRuntimePaths
 import java.io.File
 
@@ -54,6 +56,8 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private var surface: Surface? = null
     private var surfaceWidth = 0
     private var surfaceHeight = 0
+    private var outputDensityDpi = 160
+    private var outputScale = 1
     private var startRequested = false
     private var waylandReady = false
     private var pendingApplication: LinuxApplication? = null
@@ -78,6 +82,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                 val service = (binder as? RuntimeSupervisorService.RuntimeBinder)?.service()
                 runtimeService = service
                 service?.setWaylandEventListener(this@WaylandSessionActivity)
+                service?.configureWaylandOutput(outputScale, outputDensityDpi)
                 if (surface != null && surfaceWidth > 0 && surfaceHeight > 0) {
                     service?.updateWaylandSurface(surface, surfaceWidth, surfaceHeight)
                     ensureStarted()
@@ -93,6 +98,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        updateOutputConfig(resources.configuration)
         rootfsName = intent.getStringExtra(EXTRA_ROOTFS_NAME).orEmpty()
         if (rootfsName.isBlank()) {
             finish()
@@ -545,6 +551,20 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         if (!waylandReady) return
         val clip = buildGuestDragClipData(plain, html, uriList, imagePath, imageMime) ?: return
         displayView.startGuestDrag(clip)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateOutputConfig(newConfig)
+    }
+
+    private fun updateOutputConfig(configuration: Configuration) {
+        val density =
+            configuration.densityDpi.takeIf { it > 0 }
+                ?: resources.displayMetrics.densityDpi
+        outputDensityDpi = density
+        outputScale = WaylandOutputScale.scaleForDensityDpi(density)
+        runtimeService?.configureWaylandOutput(outputScale, outputDensityDpi)
     }
 
     override fun onStart() {

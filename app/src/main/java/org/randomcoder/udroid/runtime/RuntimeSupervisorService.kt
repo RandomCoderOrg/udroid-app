@@ -834,6 +834,10 @@ class RuntimeSupervisorService : Service() {
         waylandController.resizeSurface(width, height)
     }
 
+    fun configureWaylandOutput(scale: Int, densityDpi: Int) {
+        waylandController.configureOutput(scale, densityDpi)
+    }
+
     fun waylandPointerMotion(dx: Double, dy: Double) {
         waylandController.pointerMotion(dx, dy)
     }

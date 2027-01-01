@@ -132,7 +132,7 @@
 
         <activity
             android:name=".ui.WaylandSessionActivity"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|density"
             android:exported="false"
             android:theme="@style/Theme.Udroid" />
 

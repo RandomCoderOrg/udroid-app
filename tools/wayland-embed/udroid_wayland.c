@@ -32,6 +32,9 @@ Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeUpdateSurface(
 JNIEXPORT jboolean JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeResizeSurface(
 	JNIEnv *env, jclass clazz, jint width, jint height);
+JNIEXPORT jboolean JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeSetOutputConfig(
+	JNIEnv *env, jclass clazz, jint scale, jint density_dpi);
 JNIEXPORT void JNICALL
 Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativePointerMotionAbsolute(
 	JNIEnv *env, jclass clazz, jdouble x, jdouble y);
@@ -153,6 +156,7 @@ enum udroid_input_type {
 	UDROID_INPUT_DRAG_MOVE,
 	UDROID_INPUT_DRAG_DROP,
 	UDROID_INPUT_DRAG_CANCEL,
+	UDROID_INPUT_OUTPUT_CONFIG,
 };
 
 struct udroid_input_event {
@@ -738,6 +742,11 @@ input_source_handler(int fd, uint32_t mask, void *data)
 				if (ops->drag_cancel)
 					ops->drag_cancel();
 				break;
+			case UDROID_INPUT_OUTPUT_CONFIG:
+				if (ops->set_output_config)
+					ops->set_output_config((int) event.code,
+							       event.width);
+				break;
 			}
 		}
 		destroy_event_payload(&event);
@@ -1136,6 +1145,20 @@ Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeResizeSurface(
 	event.window = NULL;
 	event.width = (int) width;
 	event.height = (int) height;
+	return enqueue_input_event(&event) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_org_randomcoder_udroid_wayland_WaylandNativeBridge_nativeSetOutputConfig(
+	JNIEnv *env, jclass clazz, jint scale, jint density_dpi)
+{
+	struct udroid_input_event event = { 0 };
+
+	(void) env;
+	(void) clazz;
+	event.type = UDROID_INPUT_OUTPUT_CONFIG;
+	event.code = (uint32_t) scale;
+	event.width = (int) density_dpi;
 	return enqueue_input_event(&event) ? JNI_TRUE : JNI_FALSE;
 }
 

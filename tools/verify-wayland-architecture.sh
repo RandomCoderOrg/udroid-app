@@ -38,7 +38,7 @@ reject_text "tools/wayland-embed/udroid_wayland.c" 'libweston|weston_|backend_we
 require_text "tools/wayland-embed/uwayland_backend.h" 'struct uwayland_backend_ops'
 
 for op in \
-    start stop update_surface \
+    start stop update_surface set_output_config \
     pointer_motion_absolute pointer_motion_relative pointer_axis pointer_button key \
     touch_down touch_motion touch_up touch_frame touch_cancel \
     gesture_swipe_begin gesture_pinch_update gesture_hold_end \
@@ -67,7 +67,7 @@ require_text "wayland-host/src/main/AndroidManifest.xml" 'WaylandServerService'
 require_text "wayland-host/src/main/AndroidManifest.xml" '\$\{applicationId\}\.waylandclipboard'
 
 for symbol in \
-    MESSAGE_GEOMETRY MESSAGE_DRAG_BEGIN MESSAGE_DRAG_MOVE MESSAGE_DRAG_DROP MESSAGE_DRAG_CANCEL \
+    MESSAGE_GEOMETRY MESSAGE_OUTPUT_CONFIG MESSAGE_DRAG_BEGIN MESSAGE_DRAG_MOVE MESSAGE_DRAG_DROP MESSAGE_DRAG_CANCEL \
     MESSAGE_CLIPBOARD_SET MESSAGE_TEXT_PREEDIT MESSAGE_TEXT_DELETE MESSAGE_TEXT_ACTION \
     MESSAGE_TOUCH_DOWN MESSAGE_TOUCH_CANCEL MESSAGE_GESTURE_PINCH_UPDATE MESSAGE_GESTURE_HOLD_END \
     EVENT_CLIPBOARD_CONTENT EVENT_DRAG_CONTENT EVENT_CURSOR_VISIBLE EVENT_CURSOR_SHAPE; do
@@ -76,12 +76,20 @@ done
 
 require_text "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandNativeBridge.java" 'nativeResizeSurface'
 for symbol in \
-    nativeUpdateSurface nativeResizeSurface nativeDragBegin nativeDragDrop \
+    nativeUpdateSurface nativeResizeSurface nativeSetOutputConfig nativeDragBegin nativeDragDrop \
     nativeSetClipboardContent nativeTouchFrame nativeGesturePinchEnd; do
     require_text "tools/verify-release-jni-contract.sh" "$symbol"
 done
 
 require_file "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandDragMime.kt"
 require_text "app/src/main/java/org/randomcoder/udroid/ui/WaylandSessionActivity.kt" 'WaylandDragMime\.advertisedMimes'
+
+require_file "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandOutputScale.kt"
+require_text "app/src/main/java/org/randomcoder/udroid/ui/WaylandSessionActivity.kt" 'WaylandOutputScale\.scaleForDensityDpi'
+require_text "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandServerController.kt" 'MESSAGE_OUTPUT_CONFIG'
+require_text "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandServerService.kt" 'nativeSetOutputConfig'
+require_text "tools/wayland-embed/backends/weston/android.c" 'weston_head_set_physical_size'
+require_text "tools/wayland-embed/backends/weston/android.c" 'weston_output_mode_set_native'
+require_text "tools/wayland-embed/backends/weston/android.c" 'weston_coord_global_from_output_point'
 
 echo "Wayland architecture contract passed"
