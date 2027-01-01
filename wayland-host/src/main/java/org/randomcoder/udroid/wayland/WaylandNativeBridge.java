@@ -22,6 +22,13 @@ final class WaylandNativeBridge {
                 byte[] image,
                 String imageMime);
 
+        void onGuestDragContent(
+                String plain,
+                String html,
+                String uriList,
+                byte[] image,
+                String imageMime);
+
         void onTextInputState(
                 boolean enabled,
                 int contentHint,
@@ -67,6 +74,19 @@ final class WaylandNativeBridge {
         PlatformListener listener = platformListener;
         if (listener != null) {
             listener.onGuestClipboardContent(plain, html, uriList, image, imageMime);
+        }
+    }
+
+    /** Called from the compositor thread through JNI. */
+    private static void onGuestDragContent(
+            String plain,
+            String html,
+            String uriList,
+            byte[] image,
+            String imageMime) {
+        PlatformListener listener = platformListener;
+        if (listener != null) {
+            listener.onGuestDragContent(plain, html, uriList, image, imageMime);
         }
     }
 

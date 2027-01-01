@@ -6,7 +6,7 @@ App-agnostic Android Wayland host library extracted from uDroid.
 
 - `WaylandDisplayView` — Android `SurfaceView` + pointer/touch/keyboard/IME
   and `DragEvent` bridge (cross-app URI drop permissions requested via the
-  host `Activity`)
+  host `Activity`, and `startGuestDrag()` for guest-originated system drags)
 - `WaylandCursorOverlayView` — host cursor overlay for client cursor visibility
 - `WaylandClipboardProvider` — read-only `content://` provider for rich media paste
 - `WaylandServerService` — isolated compositor process and Binder protocol

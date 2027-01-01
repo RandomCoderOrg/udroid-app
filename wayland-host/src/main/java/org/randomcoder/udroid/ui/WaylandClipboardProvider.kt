@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.webkit.MimeTypeMap
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -53,16 +54,30 @@ class WaylandClipboardProvider : ContentProvider() {
         fun uriFor(context: android.content.Context, fileName: String): Uri =
             Uri.parse("content://${authority(context)}/$fileName")
 
-        fun mimeForName(name: String): String =
-            when (name.substringAfterLast('.', "").lowercase()) {
-                "png" -> "image/png"
-                "jpg", "jpeg" -> "image/jpeg"
-                "webp" -> "image/webp"
-                "gif" -> "image/gif"
-                "bmp" -> "image/bmp"
-                "svg" -> "image/svg+xml"
-                else -> "application/octet-stream"
-            }
+        fun mimeForName(name: String): String {
+            val extension = name.substringAfterLast('.', "").lowercase()
+            val known =
+                when (extension) {
+                    "png" -> "image/png"
+                    "jpg", "jpeg" -> "image/jpeg"
+                    "webp" -> "image/webp"
+                    "gif" -> "image/gif"
+                    "bmp" -> "image/bmp"
+                    "svg" -> "image/svg+xml"
+                    "txt", "log" -> "text/plain"
+                    "md", "markdown" -> "text/markdown"
+                    "html", "htm" -> "text/html"
+                    "css" -> "text/css"
+                    "json" -> "application/json"
+                    "pdf" -> "application/pdf"
+                    "zip" -> "application/zip"
+                    "epub" -> "application/epub+zip"
+                    else -> null
+                }
+            if (known != null) return known
+            return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+                ?: "application/octet-stream"
+        }
 
         fun extensionForMime(mime: String?): String =
             when (mime?.lowercase()) {

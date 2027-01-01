@@ -1,0 +1,75 @@
+--- a/libweston/data-device.c
++++ b/libweston/data-device.c
+@@ -36,6 +36,11 @@
+ #include "libweston-internal.h"
+ #include "shared/helpers.h"
+ #include "shared/timespec-util.h"
++
++#ifdef __ANDROID__
++extern void
++udroid_guest_drag_started(struct weston_data_source *source);
++#endif
+ 
+ struct weston_drag {
+ 	struct wl_client *client;
+@@ -855,6 +860,43 @@
+ 	drag_grab_touch_frame,
+ 	drag_grab_touch_cancel
+ };
++
++#ifdef __ANDROID__
++WL_EXPORT void
++weston_seat_cancel_drag(struct weston_seat *seat)
++{
++	struct weston_pointer *pointer = weston_seat_get_pointer(seat);
++	struct weston_touch *touch = weston_seat_get_touch(seat);
++
++	if (pointer && pointer->grab &&
++	    pointer->grab->interface == &pointer_drag_grab_interface) {
++		struct weston_pointer_drag *drag =
++			container_of(pointer->grab,
++				     struct weston_pointer_drag, grab);
++		struct weston_data_source *source = drag->base.data_source;
++
++		if (source) {
++			if (source->resource)
++				source->cancel(source);
++			source->seat = NULL;
++		}
++		drag_grab_cancel(pointer->grab);
++	} else if (touch && touch->grab &&
++		   touch->grab->interface == &touch_drag_grab_interface) {
++		struct weston_touch_drag *drag =
++			container_of(touch->grab,
++				     struct weston_touch_drag, grab);
++		struct weston_data_source *source = drag->base.data_source;
++
++		if (source) {
++			if (source->resource)
++				source->cancel(source);
++			source->seat = NULL;
++		}
++		drag_grab_touch_cancel(touch->grab);
++	}
++}
++#endif
+ 
+ static void
+ drag_grab_keyboard_key(struct weston_keyboard_grab *grab,
+@@ -1103,10 +1145,14 @@
+ 	else if (is_touch_grab)
+ 		ret = weston_touch_start_drag(touch, source, icon, client);
+ 
+-	if (ret < 0)
++	if (ret < 0) {
+ 		wl_resource_post_no_memory(resource);
+-	else
++	} else {
+ 		source->seat = seat;
++#ifdef __ANDROID__
++		udroid_guest_drag_started(source);
++#endif
++	}
+ }
+ 
+ static void

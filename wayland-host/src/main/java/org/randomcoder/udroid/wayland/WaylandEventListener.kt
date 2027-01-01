@@ -25,6 +25,14 @@ interface WaylandEventListener {
         imageMime: String?,
     )
 
+    fun onGuestDragContent(
+        plain: String?,
+        html: String?,
+        uriList: String?,
+        imagePath: String?,
+        imageMime: String?,
+    )
+
     fun onPointerCursorVisible(visible: Boolean)
 
     fun onPointerCursorShape(shape: Int)

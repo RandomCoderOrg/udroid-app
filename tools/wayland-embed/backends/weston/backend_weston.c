@@ -183,6 +183,7 @@ weston_backend_stop(struct uwayland_backend *backend)
 		return;
 	state = backend->impl;
 	if (state->compositor) {
+		udroid_guest_drag_cleanup();
 		udroid_wayland_host_drag_cleanup();
 		udroid_input_gestures_shutdown();
 		udroid_cursor_shape_shutdown();

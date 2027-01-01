@@ -202,6 +202,7 @@ static struct udroid_wayland_state *global_state;
 static JavaVM *bridge_vm;
 static jclass bridge_class;
 static jmethodID g_clipboard_callback;
+static jmethodID g_drag_callback;
 static jmethodID g_text_callback;
 static jmethodID g_cursor_visible_callback;
 static jmethodID g_cursor_shape_callback;
@@ -423,6 +424,56 @@ udroid_bridge_on_guest_clipboard_content(const char *plain, const char *html,
 						   (const jbyte *) image);
 	}
 	(*env)->CallStaticVoidMethod(env, bridge_class, g_clipboard_callback,
+				     plain_java, html_java, uri_java,
+				     image_java, mime_java);
+	if (plain_java)
+		(*env)->DeleteLocalRef(env, plain_java);
+	if (html_java)
+		(*env)->DeleteLocalRef(env, html_java);
+	if (uri_java)
+		(*env)->DeleteLocalRef(env, uri_java);
+	if (mime_java)
+		(*env)->DeleteLocalRef(env, mime_java);
+	if (image_java)
+		(*env)->DeleteLocalRef(env, image_java);
+	detach_bridge_env(detached);
+}
+
+void
+udroid_bridge_on_guest_drag_content(const char *plain, const char *html,
+				     const char *uri_list,
+				     const void *image, size_t image_len,
+				     const char *image_mime)
+{
+	JNIEnv *env;
+	bool detached;
+	jstring plain_java = NULL;
+	jstring html_java = NULL;
+	jstring uri_java = NULL;
+	jstring mime_java = NULL;
+	jbyteArray image_java = NULL;
+
+	if (!bridge_class || !g_drag_callback)
+		return;
+	env = attach_bridge_env(&detached);
+	if (!env)
+		return;
+	if (plain)
+		plain_java = utf8_to_jstring(env, plain);
+	if (html)
+		html_java = utf8_to_jstring(env, html);
+	if (uri_list)
+		uri_java = utf8_to_jstring(env, uri_list);
+	if (image_mime)
+		mime_java = utf8_to_jstring(env, image_mime);
+	if (image && image_len > 0) {
+		image_java = (*env)->NewByteArray(env, (jsize) image_len);
+		if (image_java)
+			(*env)->SetByteArrayRegion(env, image_java, 0,
+						   (jsize) image_len,
+						   (const jbyte *) image);
+	}
+	(*env)->CallStaticVoidMethod(env, bridge_class, g_drag_callback,
 				     plain_java, html_java, uri_java,
 				     image_java, mime_java);
 	if (plain_java)
@@ -933,6 +984,9 @@ init_bridge_callbacks(JNIEnv *env, jclass clazz)
 	g_clipboard_callback = (*env)->GetStaticMethodID(
 		env, clazz, "onGuestClipboardContent",
 		"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[BLjava/lang/String;)V");
+	g_drag_callback = (*env)->GetStaticMethodID(
+		env, clazz, "onGuestDragContent",
+		"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[BLjava/lang/String;)V");
 	g_text_callback = (*env)->GetStaticMethodID(
 		env, clazz, "onTextInputState",
 		"(ZIIILjava/lang/String;IIIIII)V");
@@ -945,6 +999,9 @@ init_bridge_callbacks(JNIEnv *env, jclass clazz)
 	if (!g_clipboard_callback)
 		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
 				    "missing Java clipboard callback");
+	if (!g_drag_callback)
+		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
+				    "missing Java drag callback");
 	if (!g_text_callback)
 		__android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
 				    "missing Java text-input callback");

@@ -494,6 +494,15 @@ class WaylandServerController(
                     imageMime = data.getString(WaylandServerProtocol.KEY_IMAGE_MIME),
                 )
             }
+            WaylandServerProtocol.EVENT_DRAG_CONTENT -> {
+                listener.onGuestDragContent(
+                    plain = data.getString(WaylandServerProtocol.KEY_TEXT),
+                    html = data.getString(WaylandServerProtocol.KEY_HTML),
+                    uriList = data.getString(WaylandServerProtocol.KEY_URI_LIST),
+                    imagePath = data.getString(WaylandServerProtocol.KEY_IMAGE_PATH),
+                    imageMime = data.getString(WaylandServerProtocol.KEY_IMAGE_MIME),
+                )
+            }
             WaylandServerProtocol.EVENT_CURSOR_VISIBLE -> {
                 listener.onPointerCursorVisible(data.getBoolean(WaylandServerProtocol.KEY_VISIBLE))
             }

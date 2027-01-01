@@ -546,6 +546,18 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         runCatching { clipboardManager.setPrimaryClip(clip) }
     }
 
+    override fun onGuestDragContent(
+        plain: String?,
+        html: String?,
+        uriList: String?,
+        imagePath: String?,
+        imageMime: String?,
+    ) {
+        if (!waylandReady) return
+        val clip = buildGuestDragClipData(plain, html, uriList, imagePath, imageMime) ?: return
+        displayView.startGuestDrag(clip)
+    }
+
     override fun onStart() {
         super.onStart()
         displayView.requestFocus()
@@ -888,6 +900,90 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
             fallbackImagePath = fallbackImagePath,
             fallbackImageMime = fallbackImageMime,
         )
+    }
+
+    private fun clearGuestDragFiles() {
+        clipboardDirectory()
+            .listFiles()
+            ?.filter { it.name.startsWith("drag-out-") }
+            ?.forEach { runCatching { it.deleteRecursively() } }
+    }
+
+    private fun buildGuestDragClipData(
+        plain: String?,
+        html: String?,
+        uriList: String?,
+        imagePath: String?,
+        imageMime: String?,
+    ): ClipData? {
+        clearGuestDragFiles()
+        val stagedUris = mutableListOf<Pair<Uri, String>>()
+        val seenUris = mutableSetOf<String>()
+        fun addGuestFile(source: File, fallbackMime: String? = null) {
+            if (!source.isFile) return
+            val safeName =
+                source.name
+                    .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+                    .trim('.', '_')
+                    .take(80)
+                    .ifBlank { "file" }
+            val destinationName = "drag-out-${stagedUris.size}-$safeName"
+            val destination = File(clipboardDirectory(), destinationName)
+            if (!copyFileCapped(source, destination)) return
+            val detectedMime =
+                fallbackMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                    ?: WaylandClipboardProvider.mimeForName(destinationName)
+            val uri = WaylandClipboardProvider.uriFor(this, destinationName)
+            if (seenUris.add(uri.toString())) stagedUris.add(uri to detectedMime)
+        }
+        uriList
+            ?.split(Regex("\\s+"))
+            ?.filter { it.isNotBlank() && !it.startsWith("#") }
+            ?.forEach { entry ->
+                resolveGuestFileUri(entry)?.let { addGuestFile(it) }
+            }
+        if (!imagePath.isNullOrBlank() &&
+            stagedUris.none { it.second.startsWith("image/", ignoreCase = true) }
+        ) {
+            addGuestFile(File(imagePath), imageMime)
+        }
+
+        val plainText = plain?.takeIf { it.isNotEmpty() }
+        val htmlText = html?.takeIf { it.isNotEmpty() }
+        val items = mutableListOf<ClipData.Item>()
+        val mimes = mutableListOf<String>()
+        var uriStart = 0
+        if (plainText != null || htmlText != null) {
+            val firstUri = stagedUris.firstOrNull()
+            items.add(ClipData.Item(plainText ?: "", htmlText, null, firstUri?.first))
+            if (plainText != null) mimes.add(ClipDescription.MIMETYPE_TEXT_PLAIN)
+            if (htmlText != null) mimes.add(ClipDescription.MIMETYPE_TEXT_HTML)
+            if (firstUri != null) {
+                if (firstUri.second.isNotBlank() && !mimes.contains(firstUri.second)) {
+                    mimes.add(firstUri.second)
+                }
+                if (!mimes.contains(ClipDescription.MIMETYPE_TEXT_URILIST)) {
+                    mimes.add(ClipDescription.MIMETYPE_TEXT_URILIST)
+                }
+                uriStart = 1
+            }
+        }
+        for (index in uriStart until stagedUris.size) {
+            val (uri, mime) = stagedUris[index]
+            items.add(ClipData.Item(uri))
+            if (mime.isNotBlank() && !mimes.contains(mime)) mimes.add(mime)
+            if (!mimes.contains(ClipDescription.MIMETYPE_TEXT_URILIST)) {
+                mimes.add(ClipDescription.MIMETYPE_TEXT_URILIST)
+            }
+        }
+        if (stagedUris.isNotEmpty() && !mimes.contains(ClipDescription.MIMETYPE_TEXT_URILIST)) {
+            mimes.add(ClipDescription.MIMETYPE_TEXT_URILIST)
+        }
+        if (items.isEmpty()) return null
+        if (mimes.isEmpty()) mimes.add(ClipDescription.MIMETYPE_TEXT_PLAIN)
+        val clip = ClipData(ClipDescription("Wayland", mimes.toTypedArray()), items[0])
+        for (index in 1 until items.size) clip.addItem(items[index])
+        return clip
     }
 
     private fun sendClipboardToWayland(content: ClipboardContent) {

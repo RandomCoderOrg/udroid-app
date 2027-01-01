@@ -61,6 +61,36 @@ class WaylandServerService : Service() {
                 }
             }
 
+            override fun onGuestDragContent(
+                plain: String?,
+                html: String?,
+                uriList: String?,
+                image: ByteArray?,
+                imageMime: String?,
+            ) {
+                ioExecutor.execute {
+                    var imagePath: String? = null
+                    if (image != null && image.isNotEmpty()) {
+                        val directory = File(cacheDir, "wayland-clipboard")
+                        directory.mkdirs()
+                        val extension = imageExtension(imageMime)
+                        val file = File(directory, "drag-incoming.$extension")
+                        runCatching { file.writeBytes(image) }
+                            .onSuccess { imagePath = file.absolutePath }
+                            .onFailure { Log.w(TAG, "Could not store drag image", it) }
+                    }
+                    mainHandler.post {
+                        sendEvent(WaylandServerProtocol.EVENT_DRAG_CONTENT) {
+                            putString(WaylandServerProtocol.KEY_TEXT, plain)
+                            putString(WaylandServerProtocol.KEY_HTML, html)
+                            putString(WaylandServerProtocol.KEY_URI_LIST, uriList)
+                            putString(WaylandServerProtocol.KEY_IMAGE_PATH, imagePath)
+                            putString(WaylandServerProtocol.KEY_IMAGE_MIME, imageMime)
+                        }
+                    }
+                }
+            }
+
             override fun onTextInputState(
                 enabled: Boolean,
                 contentHint: Int,

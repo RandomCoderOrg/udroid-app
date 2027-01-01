@@ -9,6 +9,9 @@
 void udroid_bridge_on_guest_clipboard_content(
 	const char *plain, const char *html, const char *uri_list,
 	const void *image, size_t image_len, const char *image_mime);
+void udroid_bridge_on_guest_drag_content(
+	const char *plain, const char *html, const char *uri_list,
+	const void *image, size_t image_len, const char *image_mime);
 void udroid_bridge_on_pointer_cursor_visible(bool visible);
 void udroid_bridge_on_pointer_cursor_shape(uint32_t shape);
 void udroid_bridge_on_text_input_panel(bool show);

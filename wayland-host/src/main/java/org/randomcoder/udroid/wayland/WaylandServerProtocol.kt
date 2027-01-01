@@ -102,6 +102,7 @@ internal object WaylandServerProtocol {
     const val EVENT_TEXT_INPUT_STATE = "text-input-state"
     const val EVENT_TEXT_INPUT_PANEL = "text-input-panel"
     const val EVENT_CLIPBOARD_CONTENT = "clipboard-content"
+    const val EVENT_DRAG_CONTENT = "drag-content"
     const val EVENT_CURSOR_VISIBLE = "cursor-visible"
     const val EVENT_CURSOR_SHAPE = "cursor-shape"
 

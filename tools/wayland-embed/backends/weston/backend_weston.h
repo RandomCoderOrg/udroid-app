@@ -43,5 +43,6 @@ void udroid_wayland_host_drag_drop(const char *plain, const char *html,
 				   double x, double y);
 void udroid_wayland_host_drag_cancel(void);
 void udroid_wayland_host_drag_cleanup(void);
+void udroid_guest_drag_cleanup(void);
 
 #endif

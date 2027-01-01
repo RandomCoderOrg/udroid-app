@@ -9,9 +9,11 @@
 - **Weston backend (compositor-specific):** `backends/weston/`
   - `backend_weston.c` — Weston compositor setup/teardown and ops table.
   - `android.c` — Android ANativeWindow output backend and seat/input bridge.
-  - `clipboard.c`, `drag.c`, `primary_selection.c`, `text_input.c`,
-    `cursor_shape.c`, `input_gestures.c` — Weston protocol/seat bridges
-    (`drag.c` provides the host-originated data source for Android drops).
+  - `clipboard.c`, `drag.c`, `guest_drag.c`, `primary_selection.c`,
+    `text_input.c`, `cursor_shape.c`, `input_gestures.c` — Weston protocol/seat
+    bridges (`drag.c` provides the host-originated data source for Android
+    drops; `guest_drag.c` captures guest `start_drag` sources for Android
+    system drags).
 - **Other compositors:** implement `uwayland_backend_ops`, register the ops
   table in `backend_registry.c`, and keep all libweston/Weston code under its
   own `backends/<name>/` directory. The JNI/Android host layer does not need

@@ -274,6 +274,30 @@ public final class WaylandDisplayView extends SurfaceView implements SurfaceHold
         return clamp(event.getY(), 0.0, Math.max(1.0, height));
     }
 
+    public boolean startGuestDrag(ClipData clipData) {
+        if (clipData == null || listener == null || !isAttachedToWindow()) return false;
+        boolean started = false;
+        try {
+            started =
+                    startDragAndDrop(
+                            clipData,
+                            new DragShadowBuilder(this),
+                            null,
+                            DRAG_FLAG_GLOBAL | DRAG_FLAG_GLOBAL_URI_READ);
+        } catch (RuntimeException error) {
+            Log.w("WaylandDisplayView", "Could not start guest drag", error);
+        }
+        // The Wayland guest drag has already been cancelled natively. Clear
+        // the host touch/pointer state so the synthetic button/touch does not
+        // stay pressed if Android does not deliver a cancel to this view.
+        if (touchMode == TouchMode.TOUCHSCREEN) {
+            if (listener != null) listener.onWaylandTouchCancel();
+        } else {
+            resetGesture();
+        }
+        return started;
+    }
+
     public void setListener(Listener listener) {
         this.listener = listener;
     }
