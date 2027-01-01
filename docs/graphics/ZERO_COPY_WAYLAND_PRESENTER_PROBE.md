@@ -93,6 +93,62 @@ Android UID:
   and a completed `acquire -> release -> reuseReady` cycle;
 - all 12 scale/transform screenshot checks pass.
 
+## Android API contract cross-check
+
+Checked against the official Android NDK `AHardwareBuffer` reference and
+Khronos EGL extension specifications before extending this probe into Phase 3:
+
+- **Handle socket APIs**: `AHardwareBuffer_sendHandleToUnixSocket()` and
+  `AHardwareBuffer_recvHandleFromUnixSocket()` are available since API 26
+  (matching `minSdk = 26`). The contract is an `AF_UNIX` socket. AOSP flattens
+  one `GraphicBuffer` and sends it as one `sendmsg` message with SCM_RIGHTS;
+  the receiver consumes one `recvmsg` message. The probe uses
+  `SOCK_SEQPACKET` so the metadata packet (`ahb_transport_protocol.h`) and the
+  handle message remain distinct messages; a stream socket would require an
+  additional framing protocol for the handle payload.
+- **Same-UID security is our layer**: the official API docs do not specify
+  cross-UID authorization for these helpers. The probe therefore uses an
+  app-private `0600` socket and checks `SO_PEERCRED` UID equality on both
+  sides, rejecting other processes.
+- **Reference ownership**:
+  - `AHardwareBuffer_allocate()` returns a reference count of 1.
+  - sending a handle does not consume the sender reference;
+  - receiving a handle acquires a new reference, so the presenter must call
+    `AHardwareBuffer_release()` after destroying the EGLImage;
+  - the producer releases its allocation during teardown.
+  The probe releases the AHB after `eglDestroyImageKHR()`.
+- **Format and usage**: `R8G8B8A8_UNORM` maps to GL_RGBA8; the probe allocates
+  with `GPU_COLOR_OUTPUT`/`GPU_FRAMEBUFFER` and `GPU_SAMPLED_IMAGE`, matching
+  producer FBO writes and presenter texture sampling. CPU usage flags are not
+  requested or used. `AHardwareBuffer_isSupported()` is queried when the symbol
+  is available (API 29+); API 26 still relies on allocation failure.
+- **Stride units**: `AHardwareBuffer_Desc.stride` is a row stride in *pixels*
+  (`768` at width 720), not bytes. The probe logs it as diagnostic metadata and
+  lets EGL import the actual buffer layout; it never does CPU row addressing.
+- **EGLImage path**: `eglGetNativeClientBufferANDROID()` plus
+  `EGL_ANDROID_image_native_buffer` with `EGL_NO_CONTEXT` creates the image;
+  the AHB is held until `eglDestroyImageKHR()` completes. Capability startup
+  checks `EGL_KHR_image_base`, `EGL_ANDROID_image_native_buffer`,
+  `EGL_ANDROID_get_native_client_buffer`, and `GL_OES_EGL_image`.
+- **Native fence ownership**: `EGL_ANDROID_native_fence_sync` requires
+  `eglCreateSyncKHR()` with `EGL_SYNC_NATIVE_FENCE_FD_ANDROID` to take
+  ownership of an incoming FD; `eglDestroySyncKHR()` closes that FD.
+  `eglDupNativeFenceFDANDROID()` returns an owned duplicate, which the socket
+  transport copies and the caller closes. `eglWaitSyncKHR()` is only valid on a
+  current context and requires `EGL_KHR_wait_sync` with `GL_OES_EGL_sync` for
+  GLES; startup now gates all of those extensions instead of relying only on
+  function pointers.
+- **Lifetime / blocking behavior**: `AHardwareBuffer_recvHandleFromUnixSocket()`
+  blocks until one message arrives. The presenter only calls it after polling
+  the socket readable in the `WAIT_REGISTER_HANDLE` state, keeping the frame
+  callback non-blocking. AOSP's send helper uses `sendmsg(..., 0)` without
+  `MSG_NOSIGNAL`; the producer process ignores `SIGPIPE` so a disconnected
+  presenter becomes a normal transport error.
+- **Runtime ordering**: acquire and release synchronization is explicit; the
+  producer waits on the presenter release fence before writing the AHB again
+  and reports `REUSE_READY` before the next `ACQUIRE_FENCE`. No platform API
+  contract is relied on for implicit AHB cross-process ordering.
+
 ## Device evidence
 
 Device: Samsung SM-M326B (Android 13, arm64, Mali-G57 MC3, Android META-EGL
@@ -140,9 +196,9 @@ RZCT20M4W8A/SM-M326B:
 Representative native log:
 
 ```text
-capabilities: ahbImage=1 nativeFence=1 waitSync=1 glOesEglImage=1 renderer=Mali-G57 MC3 egl=Android/1.4 Android META-EGL
-configured output=720x1600 source=720x1600 logical=384x853 scale=1.875 transform=0 stride=768 usage=0x300 format=1
-frame=60 output=720x1600 source=720x1600 logical=384x853 scale=1.875 transform=0 stride=768 zeroCopy=true cpuCopyBytes=0 anativeWindowLocks=0 glTexSubImage2DCalls=0 dmaBufSyncCalls=0 ahbLockCalls=0 acquireFences=60 releaseFences=60
+capabilities: ahbImage=1 nativeFence=1 waitSync=1 imageBase=1 getNativeBuffer=1 glOesEglImage=1 glOesEglSync=1 renderer=Mali-G57 MC3 egl=Android/1.4 Android META-EGL transport=internal
+configured output=720x1600 source=720x1600 logical=384x853 scale=1.875 transform=0 stride=768 mode=internal usage=0x300 format=1
+frame=60 output=720x1600 source=720x1600 logical=384x853 scale=1.875 transform=0 stride=768 transport=internal peerUid=-1 resource=0 generation=0 zeroCopy=true cpuCopyBytes=0 anativeWindowLocks=0 glTexSubImage2DCalls=0 dmaBufSyncCalls=0 ahbLockCalls=0 acquireFences=60 releaseFences=60 reuseReady=0 transportFailures=0
 ```
 
 ## Reproduce

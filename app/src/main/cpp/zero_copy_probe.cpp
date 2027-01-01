@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -288,6 +289,23 @@ int connectToListener(const std::string &path, const std::atomic<bool> &stopping
     return -1;
 }
 
+bool hardwareBufferDescriptionSupported(const AHardwareBuffer_Desc &description,
+                                         const char *log_tag) {
+    using IsSupportedFn = int (*)(const AHardwareBuffer_Desc *);
+    static const auto is_supported = reinterpret_cast<IsSupportedFn>(
+            dlsym(RTLD_DEFAULT, "AHardwareBuffer_isSupported"));
+    if (is_supported == nullptr) return true;
+    if (is_supported(&description) != 0) return true;
+    __android_log_print(ANDROID_LOG_ERROR, log_tag,
+                        "AHardwareBuffer_isSupported rejected format=%u "
+                        "usage=0x%llx size=%ux%u layers=%u",
+                        description.format,
+                        static_cast<unsigned long long>(description.usage),
+                        description.width, description.height,
+                        description.layers);
+    return false;
+}
+
 class ZeroCopyProbe {
 public:
     ZeroCopyProbe(float scale, int transform, std::string socket_path,
@@ -371,15 +389,23 @@ public:
         egl_wait_sync_ = reinterpret_cast<PFNEGLWAITSYNCKHRPROC>(
                 eglGetProcAddress("eglWaitSyncKHR"));
 
+        const std::string gl_ext_string =
+                gl_extensions == nullptr ? "" : gl_extensions;
         has_ahb_image_ext_ =
                 egl_extensions_.find("EGL_ANDROID_image_native_buffer") != std::string::npos;
         has_native_fence_ext_ =
                 egl_extensions_.find("EGL_ANDROID_native_fence_sync") != std::string::npos;
         has_wait_sync_ext_ =
                 egl_extensions_.find("EGL_KHR_wait_sync") != std::string::npos;
+        has_image_base_ext_ =
+                egl_extensions_.find("EGL_KHR_image_base") != std::string::npos;
+        has_native_client_buffer_ext_ =
+                egl_extensions_.find("EGL_ANDROID_get_native_client_buffer") !=
+                std::string::npos;
         has_egl_image_gl_ext_ =
-                gl_extensions != nullptr &&
-                std::string(gl_extensions).find("GL_OES_EGL_image") != std::string::npos;
+                gl_ext_string.find("GL_OES_EGL_image") != std::string::npos;
+        has_egl_sync_gl_ext_ =
+                gl_ext_string.find("GL_OES_EGL_sync") != std::string::npos;
 
         const bool functions_ready =
                 egl_create_image_ != nullptr && egl_destroy_image_ != nullptr &&
@@ -388,13 +414,18 @@ public:
                 egl_create_sync_ != nullptr && egl_destroy_sync_ != nullptr &&
                 egl_dup_native_fence_fd_ != nullptr && egl_wait_sync_ != nullptr;
         if (!functions_ready || !has_ahb_image_ext_ || !has_native_fence_ext_ ||
-            !has_wait_sync_ext_ || !has_egl_image_gl_ext_) {
+            !has_wait_sync_ext_ || !has_image_base_ext_ ||
+            !has_native_client_buffer_ext_ || !has_egl_image_gl_ext_ ||
+            !has_egl_sync_gl_ext_) {
             setStatus("required AHardwareBuffer/native-fence EGL extension missing");
             __android_log_print(ANDROID_LOG_ERROR, kLogTag,
                                 "capability failure: ahbImage=%d nativeFence=%d "
-                                "waitSync=%d glOesEglImage=%d functions=%d",
+                                "waitSync=%d imageBase=%d getNativeBuffer=%d "
+                                "glOesEglImage=%d glOesEglSync=%d functions=%d",
                                 has_ahb_image_ext_, has_native_fence_ext_,
-                                has_wait_sync_ext_, has_egl_image_gl_ext_,
+                                has_wait_sync_ext_, has_image_base_ext_,
+                                has_native_client_buffer_ext_,
+                                has_egl_image_gl_ext_, has_egl_sync_gl_ext_,
                                 functions_ready);
             return false;
         }
@@ -419,9 +450,12 @@ public:
         setStatus("EGL ready; waiting for Android Surface");
         __android_log_print(ANDROID_LOG_INFO, kLogTag,
                             "capabilities: ahbImage=%d nativeFence=%d waitSync=%d "
-                            "glOesEglImage=%d renderer=%s egl=%s/%s transport=%s",
+                            "imageBase=%d getNativeBuffer=%d glOesEglImage=%d "
+                            "glOesEglSync=%d renderer=%s egl=%s/%s transport=%s",
                             has_ahb_image_ext_, has_native_fence_ext_,
-                            has_wait_sync_ext_, has_egl_image_gl_ext_,
+                            has_wait_sync_ext_, has_image_base_ext_,
+                            has_native_client_buffer_ext_,
+                            has_egl_image_gl_ext_, has_egl_sync_gl_ext_,
                             renderer_.c_str(), egl_vendor_.c_str(),
                             egl_version_.c_str(),
                             external_producer_ ? "external" : "internal");
@@ -585,7 +619,8 @@ public:
                 "zeroCopy: %s  cpuCopyBytes: %llu\n"
                 "nativeWindowLocks: %llu  texSubImage2D: %llu\n"
                 "dmaBufSync: %llu  ahbLock: %llu\n"
-                "extensions: ahbImage=%d nativeFence=%d waitSync=%d glEglImage=%d\n"
+                "extensions: ahbImage=%d nativeFence=%d waitSync=%d "
+                "imageBase=%d getNativeBuffer=%d glEglImage=%d glEglSync=%d\n"
                 "surface: %dx%d  source: %dx%d  logical: %dx%d\n"
                 "scale: %.3f  transform: %d  stride: %u\n"
                 "GPU: %s\n"
@@ -605,7 +640,9 @@ public:
                 static_cast<unsigned long long>(dma_buf_sync_calls_),
                 static_cast<unsigned long long>(ahb_lock_calls_),
                 has_ahb_image_ext_ ? 1 : 0, has_native_fence_ext_ ? 1 : 0,
-                has_wait_sync_ext_ ? 1 : 0, has_egl_image_gl_ext_ ? 1 : 0,
+                has_wait_sync_ext_ ? 1 : 0, has_image_base_ext_ ? 1 : 0,
+                has_native_client_buffer_ext_ ? 1 : 0,
+                has_egl_image_gl_ext_ ? 1 : 0, has_egl_sync_gl_ext_ ? 1 : 0,
                 surface_width_, surface_height_, source_width_, source_height_,
                 logical_width_, logical_height_, static_cast<double>(scale_),
                 transform_, source_stride_, renderer_.c_str(), egl_vendor_.c_str(),
@@ -1110,16 +1147,23 @@ private:
     }
 
     void destroyResource() {
-        if (!makeCurrent(pbuffer_)) return;
-        if (source_fbo_ != 0) {
-            glDeleteFramebuffers(1, &source_fbo_);
+        const bool current =
+                display_ != EGL_NO_DISPLAY && makeCurrent(pbuffer_);
+        if (current) {
+            if (source_fbo_ != 0) {
+                glDeleteFramebuffers(1, &source_fbo_);
+                source_fbo_ = 0;
+            }
+            if (source_texture_ != 0) {
+                glDeleteTextures(1, &source_texture_);
+                source_texture_ = 0;
+            }
+        } else {
             source_fbo_ = 0;
-        }
-        if (source_texture_ != 0) {
-            glDeleteTextures(1, &source_texture_);
             source_texture_ = 0;
         }
-        if (source_image_ != EGL_NO_IMAGE_KHR && egl_destroy_image_ != nullptr) {
+        if (source_image_ != EGL_NO_IMAGE_KHR && egl_destroy_image_ != nullptr &&
+            display_ != EGL_NO_DISPLAY) {
             egl_destroy_image_(display_, source_image_);
             source_image_ = EGL_NO_IMAGE_KHR;
         }
@@ -1129,7 +1173,11 @@ private:
         }
         source_stride_ = 0;
         if (release_fence_fd_ >= 0) {
-            waitNativeFence(release_fence_fd_);
+            if (current) {
+                waitNativeFence(release_fence_fd_);
+            } else {
+                close(release_fence_fd_);
+            }
             release_fence_fd_ = -1;
         }
     }
@@ -1191,6 +1239,10 @@ private:
         description.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
         description.usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
                             AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+        if (!hardwareBufferDescriptionSupported(description, kLogTag)) {
+            setStatus("AHardwareBuffer format/usage unsupported");
+            return false;
+        }
         if (AHardwareBuffer_allocate(&description, &source_buffer_) != 0 ||
             source_buffer_ == nullptr) {
             setStatus("AHardwareBuffer allocation failed");
@@ -1290,7 +1342,10 @@ private:
     bool has_ahb_image_ext_ = false;
     bool has_native_fence_ext_ = false;
     bool has_wait_sync_ext_ = false;
+    bool has_image_base_ext_ = false;
+    bool has_native_client_buffer_ext_ = false;
     bool has_egl_image_gl_ext_ = false;
+    bool has_egl_sync_gl_ext_ = false;
     std::string egl_extensions_;
     std::string egl_vendor_ = "unknown";
     std::string egl_version_ = "unknown";
@@ -1548,13 +1603,29 @@ private:
                         eglGetProcAddress("eglDupNativeFenceFDANDROID"));
         egl_wait_sync_ = reinterpret_cast<PFNEGLWAITSYNCKHRPROC>(
                 eglGetProcAddress("eglWaitSyncKHR"));
-        if (egl_create_image_ == nullptr || egl_destroy_image_ == nullptr ||
-            egl_get_native_client_buffer_ == nullptr ||
-            gl_egl_image_target_texture_ == nullptr ||
-            egl_create_sync_ == nullptr || egl_destroy_sync_ == nullptr ||
-            egl_dup_native_fence_fd_ == nullptr || egl_wait_sync_ == nullptr) {
+        const char *egl_extensions = eglQueryString(display_, EGL_EXTENSIONS);
+        const char *gl_extensions_value =
+                reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS));
+        const std::string egl_ext = egl_extensions == nullptr ? "" : egl_extensions;
+        const std::string gl_ext =
+                gl_extensions_value == nullptr ? "" : gl_extensions_value;
+        const bool capabilities_ready =
+                egl_create_image_ != nullptr && egl_destroy_image_ != nullptr &&
+                egl_get_native_client_buffer_ != nullptr &&
+                gl_egl_image_target_texture_ != nullptr &&
+                egl_create_sync_ != nullptr && egl_destroy_sync_ != nullptr &&
+                egl_dup_native_fence_fd_ != nullptr && egl_wait_sync_ != nullptr &&
+                egl_ext.find("EGL_ANDROID_image_native_buffer") != std::string::npos &&
+                egl_ext.find("EGL_ANDROID_get_native_client_buffer") !=
+                        std::string::npos &&
+                egl_ext.find("EGL_KHR_image_base") != std::string::npos &&
+                egl_ext.find("EGL_ANDROID_native_fence_sync") != std::string::npos &&
+                egl_ext.find("EGL_KHR_wait_sync") != std::string::npos &&
+                gl_ext.find("GL_OES_EGL_image") != std::string::npos &&
+                gl_ext.find("GL_OES_EGL_sync") != std::string::npos;
+        if (!capabilities_ready) {
             __android_log_print(ANDROID_LOG_ERROR, kProducerLogTag,
-                                "missing EGL extensions");
+                                "missing EGL/GLES AHardwareBuffer/fence extensions");
             return false;
         }
         if (!compileShaders()) return false;
@@ -1566,6 +1637,9 @@ private:
         description.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
         description.usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
                             AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+        if (!hardwareBufferDescriptionSupported(description, kProducerLogTag)) {
+            return false;
+        }
         if (AHardwareBuffer_allocate(&description, &source_buffer_) != 0 ||
             source_buffer_ == nullptr) {
             __android_log_print(ANDROID_LOG_ERROR, kProducerLogTag,
@@ -1744,6 +1818,10 @@ private:
     }
 
     void run() {
+        // AOSP's AHardwareBuffer_sendHandleToUnixSocket() calls sendmsg()
+        // without MSG_NOSIGNAL; ignore SIGPIPE in this producer process so a
+        // disconnected presenter becomes a normal transport error.
+        std::signal(SIGPIPE, SIG_IGN);
         bool ok = initialize();
         if (ok) {
             socket_fd_ = connectToListener(socket_path_, stopping_);
