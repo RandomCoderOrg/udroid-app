@@ -88,10 +88,8 @@ to_android_output(struct weston_output *base)
 static int
 android_mm_for_pixels(int pixels, int density_dpi)
 {
-	if (pixels <= 0)
+	if (pixels <= 0 || density_dpi <= 0)
 		return 0;
-	if (density_dpi <= 0)
-		density_dpi = 160;
 	return (int) ((double) pixels * 25.4 / (double) density_dpi + 0.5);
 }
 
@@ -414,7 +412,7 @@ udroid_android_backend_init(struct weston_compositor *ec, ANativeWindow *window,
 	b->height = height;
 	b->refresh = refresh > 0 ? MIN(refresh, 1000000) : DEFAULT_OUTPUT_REPAINT_REFRESH;
 	b->output_scale = 1;
-	b->output_density_dpi = 160;
+	b->output_density_dpi = 0;
 	{
 		const char *scale_value = getenv("UDROID_OUTPUT_SCALE");
 		const char *dpi_value = getenv("UDROID_OUTPUT_DENSITY_DPI");
@@ -425,7 +423,7 @@ udroid_android_backend_init(struct weston_compositor *ec, ANativeWindow *window,
 		}
 		if (dpi_value) {
 			int dpi = atoi(dpi_value);
-			if (dpi > 0)
+			if (dpi >= 0)
 				b->output_density_dpi = dpi;
 		}
 	}
@@ -585,8 +583,8 @@ udroid_android_backend_set_output_config(int scale, int density_dpi)
 		scale = 1;
 	if (scale > 4)
 		scale = 4;
-	if (density_dpi <= 0)
-		density_dpi = 160;
+	if (density_dpi < 0)
+		density_dpi = 0;
 	if (b->output_scale == scale && b->output_density_dpi == density_dpi)
 		return;
 	b->output_scale = scale;
@@ -668,11 +666,11 @@ udroid_android_backend_start_output(struct weston_compositor *ec)
 		return -1;
 	}
 	__android_log_print(ANDROID_LOG_INFO, "uDroid-Wayland",
-			    "android output: mode=%dx%d logical=%dx%d scale=%d densityDpi=%d head=%dx%dmm",
+			    "android output: scale=%d densityDpi=%d mode=%dx%d logical=%dx%d head=%dx%dmm",
+			    output->base.current_scale, b->output_density_dpi,
 			    output->base.current_mode->width,
 			    output->base.current_mode->height,
 			    output->base.width, output->base.height,
-			    output->base.current_scale, b->output_density_dpi,
 			    b->head->base.mm_width, b->head->base.mm_height);
 	return 0;
 }

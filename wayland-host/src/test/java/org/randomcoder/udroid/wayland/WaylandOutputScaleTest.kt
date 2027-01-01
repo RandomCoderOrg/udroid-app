@@ -21,14 +21,38 @@ class WaylandOutputScaleTest {
     }
 
     @Test
-    fun derivesPhysicalOutputMillimetersFromDensity() {
-        assertEquals(0, WaylandOutputScale.millimetersForPixels(0, 300))
+    fun desktopProfileDefaultsTo1xWithUnknownPhysicalSize() {
+        assertEquals(
+            WaylandOutputProfile(scale = 1, densityDpi = 0),
+            WaylandOutputScale.profileFor(WaylandOutputMode.DESKTOP, 300),
+        )
+        assertEquals(
+            WaylandOutputProfile(scale = 1, densityDpi = 0),
+            WaylandOutputScale.profileFor(WaylandOutputMode.DESKTOP, 640),
+        )
+        assertEquals(0, WaylandOutputScale.millimetersForPixels(720, 0))
+        assertEquals(WaylandOutputMode.DESKTOP, WaylandOutputMode.fromStorage(null))
+        assertEquals(WaylandOutputMode.DESKTOP, WaylandOutputMode.fromStorage("unknown"))
+    }
+
+    @Test
+    fun mobileProfileMatchesAndroidDensityAndPhysicalSize() {
+        assertEquals(
+            WaylandOutputProfile(scale = 2, densityDpi = 300),
+            WaylandOutputScale.profileFor(WaylandOutputMode.MOBILE, 300),
+        )
+        assertEquals(
+            WaylandOutputProfile(scale = 3, densityDpi = 420),
+            WaylandOutputScale.profileFor(WaylandOutputMode.MOBILE, 420),
+        )
+        assertEquals(WaylandOutputMode.MOBILE, WaylandOutputMode.fromStorage("mobile"))
         assertEquals(114, WaylandOutputScale.millimetersForPixels(720, 160))
         assertEquals(241, WaylandOutputScale.millimetersForPixels(1519, 160))
         assertEquals(61, WaylandOutputScale.millimetersForPixels(720, 300))
         assertEquals(129, WaylandOutputScale.millimetersForPixels(1519, 300))
         assertEquals(44, WaylandOutputScale.millimetersForPixels(720, 420))
         assertEquals(92, WaylandOutputScale.millimetersForPixels(1519, 420))
+        assertEquals(0, WaylandOutputScale.millimetersForPixels(0, 300))
     }
 
     @Test

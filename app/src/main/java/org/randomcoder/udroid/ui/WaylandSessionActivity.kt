@@ -36,6 +36,8 @@ import org.randomcoder.udroid.runtime.RuntimeSupervisorService
 import org.randomcoder.udroid.wayland.WaylandDisplayView
 import org.randomcoder.udroid.wayland.WaylandDragMime
 import org.randomcoder.udroid.wayland.WaylandEventListener
+import org.randomcoder.udroid.wayland.WaylandOutputMode
+import org.randomcoder.udroid.wayland.WaylandOutputModeStore
 import org.randomcoder.udroid.wayland.WaylandOutputScale
 import org.randomcoder.udroid.wayland.WaylandRuntimePaths
 import java.io.File
@@ -56,8 +58,10 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private var surface: Surface? = null
     private var surfaceWidth = 0
     private var surfaceHeight = 0
-    private var outputDensityDpi = 160
+    private var outputDensityDpi = 0
     private var outputScale = 1
+    private var outputMode = WaylandOutputMode.DESKTOP
+    private val outputModeStore by lazy { WaylandOutputModeStore(this) }
     private var startRequested = false
     private var waylandReady = false
     private var pendingApplication: LinuxApplication? = null
@@ -98,6 +102,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        outputMode = outputModeStore.load()
         updateOutputConfig(resources.configuration)
         rootfsName = intent.getStringExtra(EXTRA_ROOTFS_NAME).orEmpty()
         if (rootfsName.isBlank()) {
@@ -562,9 +567,17 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         val density =
             configuration.densityDpi.takeIf { it > 0 }
                 ?: resources.displayMetrics.densityDpi
-        outputDensityDpi = density
-        outputScale = WaylandOutputScale.scaleForDensityDpi(density)
+        val profile = WaylandOutputScale.profileFor(outputMode, density)
+        outputScale = profile.scale
+        outputDensityDpi = profile.densityDpi
         runtimeService?.configureWaylandOutput(outputScale, outputDensityDpi)
+    }
+
+    private fun setWaylandOutputMode(mode: WaylandOutputMode) {
+        if (outputMode == mode) return
+        outputMode = mode
+        outputModeStore.save(mode)
+        updateOutputConfig(resources.configuration)
     }
 
     override fun onStart() {
@@ -1386,6 +1399,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private fun showSessionMenu() {
         val actions =
             arrayOf(
+                "Output scaling…",
                 "Restart guest app",
                 "Close preview (keep session running)",
                 "Stop Wayland session",
@@ -1394,10 +1408,29 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
             .setTitle("Wayland session")
             .setItems(actions) { _, which ->
                 when (which) {
-                    0 -> restartWaylandGuest()
-                    1 -> finish()
-                    2 -> stopWaylandSession()
+                    0 -> showOutputScaleDialog()
+                    1 -> restartWaylandGuest()
+                    2 -> finish()
+                    3 -> stopWaylandSession()
                 }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showOutputScaleDialog() {
+        val modes = WaylandOutputMode.entries
+        val labels =
+            arrayOf(
+                "Desktop (1×, default)",
+                "Mobile (match Android density)",
+            )
+        val selected = modes.indexOf(outputMode).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Output scaling")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                setWaylandOutputMode(modes[which])
+                dialog.dismiss()
             }
             .setNegativeButton("Cancel", null)
             .show()

@@ -44,7 +44,7 @@ class WaylandServerController(
     private var pendingWidth = 0
     private var pendingHeight = 0
     private var pendingOutputScale = 1
-    private var pendingOutputDensityDpi = 160
+    private var pendingOutputDensityDpi = 0
     private val readyCallbacks = mutableListOf<(File?) -> Unit>()
     var failureDetail: String? = null
         private set

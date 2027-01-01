@@ -1,6 +1,23 @@
 package org.randomcoder.udroid.wayland
 
-/** Maps Android display density to the integer Wayland output scale. */
+/** Output scaling profile for the embedded Wayland display. */
+enum class WaylandOutputMode(val storageValue: String) {
+    DESKTOP("desktop"),
+    MOBILE("mobile"),
+    ;
+
+    companion object {
+        fun fromStorage(value: String?): WaylandOutputMode =
+            entries.firstOrNull { it.storageValue == value } ?: DESKTOP
+    }
+}
+
+data class WaylandOutputProfile(
+    val scale: Int,
+    val densityDpi: Int,
+)
+
+/** Maps the selected output profile to Wayland output scale and physical metadata. */
 object WaylandOutputScale {
     const val MIN_SCALE = 1
     const val MAX_SCALE = 4
@@ -8,8 +25,17 @@ object WaylandOutputScale {
 
     fun normalizeScale(scale: Int): Int = scale.coerceIn(MIN_SCALE, MAX_SCALE)
 
-    fun normalizeDensityDpi(densityDpi: Int): Int =
-        densityDpi.takeIf { it > 0 } ?: REFERENCE_DENSITY_DPI
+    /** Density 0 means the client should use its desktop DPI fallback. */
+    fun normalizeDensityDpi(densityDpi: Int): Int = densityDpi.coerceAtLeast(0)
+
+    fun profileFor(mode: WaylandOutputMode, densityDpi: Int): WaylandOutputProfile =
+        when (mode) {
+            WaylandOutputMode.DESKTOP -> WaylandOutputProfile(MIN_SCALE, 0)
+            WaylandOutputMode.MOBILE -> {
+                val dpi = normalizeDensityDpi(densityDpi)
+                WaylandOutputProfile(scaleForDensityDpi(dpi), dpi)
+            }
+        }
 
     fun scaleForDensityDpi(densityDpi: Int): Int {
         val dpi = normalizeDensityDpi(densityDpi)
@@ -17,9 +43,9 @@ object WaylandOutputScale {
             .coerceIn(MIN_SCALE, MAX_SCALE)
     }
 
-    /** Physical output size reported through wl_output.geometry. */
+    /** Physical output size reported through wl_output.geometry; 0 means unknown. */
     fun millimetersForPixels(pixels: Int, densityDpi: Int): Int {
-        if (pixels <= 0) return 0
+        if (pixels <= 0 || densityDpi <= 0) return 0
         val dpi = normalizeDensityDpi(densityDpi)
         return ((pixels.toDouble() * 25.4) / dpi + 0.5).toInt()
     }

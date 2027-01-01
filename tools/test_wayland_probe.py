@@ -50,6 +50,48 @@ class WaylandProbeTest(unittest.TestCase):
         self.assertEqual(3, WAYLAND_PROBE.expected_scale_for_density(420))
         self.assertEqual(61, WAYLAND_PROBE.expected_mm_for_pixels(720, 300))
         self.assertEqual(129, WAYLAND_PROBE.expected_mm_for_pixels(1519, 300))
+        self.assertEqual(0, WAYLAND_PROBE.expected_mm_for_pixels(720, 0))
+
+    def test_parses_output_scaling_mode_with_desktop_default(self):
+        self.assertEqual("desktop", WAYLAND_PROBE.parse_output_mode(""))
+        self.assertEqual("desktop", WAYLAND_PROBE.parse_output_mode("<map/>"))
+        self.assertEqual(
+            "mobile",
+            WAYLAND_PROBE.parse_output_mode(
+                '<string name="mode">mobile</string>'
+            ),
+        )
+        self.assertEqual(
+            "desktop",
+            WAYLAND_PROBE.parse_output_mode(
+                '<string name="mode">desktop</string>'
+            ),
+        )
+        self.assertEqual(
+            (1, 0), WAYLAND_PROBE.expected_output_profile("desktop", 300)
+        )
+        self.assertEqual(
+            (2, 300), WAYLAND_PROBE.expected_output_profile("mobile", 300)
+        )
+
+    def test_desktop_output_config_validation(self):
+        line = (
+            "01-01 12:51:38.657 I/uDroid-Wayland(18792): "
+            "android output: scale=1 densityDpi=0 mode=720x1519 "
+            "logical=720x1519 head=0x0mm\n"
+        )
+        configs = WAYLAND_PROBE.parse_output_configs(line)
+        self.assertEqual(1, len(configs))
+        self.assertEqual(
+            [], WAYLAND_PROBE.validate_output_config(configs[0], 300, "desktop")
+        )
+        wrong_scale = line.replace("scale=1", "scale=2")
+        wrong_head = line.replace("head=0x0mm", "head=61x129mm")
+        for bad in (wrong_scale, wrong_head):
+            config = WAYLAND_PROBE.parse_output_configs(bad)[0]
+            self.assertTrue(
+                WAYLAND_PROBE.validate_output_config(config, 300, "desktop")
+            )
 
     def test_output_config_line_validates_scale_logical_and_physical_size(self):
         line = (

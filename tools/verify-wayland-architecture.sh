@@ -85,7 +85,11 @@ require_file "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandD
 require_text "app/src/main/java/org/randomcoder/udroid/ui/WaylandSessionActivity.kt" 'WaylandDragMime\.advertisedMimes'
 
 require_file "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandOutputScale.kt"
-require_text "app/src/main/java/org/randomcoder/udroid/ui/WaylandSessionActivity.kt" 'WaylandOutputScale\.scaleForDensityDpi'
+require_file "app/src/main/java/org/randomcoder/udroid/wayland/WaylandOutputModeStore.kt"
+require_text "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandOutputScale.kt" 'profileFor'
+require_text "app/src/main/java/org/randomcoder/udroid/ui/WaylandSessionActivity.kt" 'WaylandOutputScale\.profileFor'
+require_text "app/src/main/java/org/randomcoder/udroid/ui/WaylandSessionActivity.kt" 'WaylandOutputModeStore'
+require_text "app/src/main/java/org/randomcoder/udroid/ui/WaylandSessionActivity.kt" 'WaylandOutputMode\.DESKTOP'
 require_text "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandServerController.kt" 'MESSAGE_OUTPUT_CONFIG'
 require_text "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandServerService.kt" 'nativeSetOutputConfig'
 require_text "tools/wayland-embed/backends/weston/android.c" 'weston_head_set_physical_size'

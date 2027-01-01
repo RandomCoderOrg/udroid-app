@@ -63,7 +63,7 @@ Not in this checkpoint:
 | Text input v1 | `zwp_text_input_manager_v1`, `zwp_text_input_v1` | Legacy client IME fallback | Implemented in `tools/wayland-embed/backends/weston/text_input.c` |
 | Input method v1 | `zwp_input_method_manager_v1`, `zwp_input_method_v1` | Only needed if a guest Wayland IME client is used | Not exposed; host is the IME endpoint |
 | Data device | `wl_data_device_manager` v3, `wl_data_device`, `wl_data_source`, `wl_data_offer` | `ClipboardManager` rich copy/paste, `DragEvent` drops/system drags | Selection bridged both ways; Android->guest drops via host source; guest->Android `start_drag` captured and handed to Android system drag |
-| Output | `wl_output` | Display size, scale, transform, refresh | Dynamic resize bridged; scale/fractional scale not yet |
+| Output | `wl_output` | Display size, scale, transform, refresh | Dynamic resize and integer scale bridged (desktop default, mobile density option); fractional scale/transform not yet |
 | Viewporter | `wp_viewporter` | Fractional/scaled guest output later | Available; not bridged |
 | Presentation | `wp_presentation` | Frame feedback and pacing | Available; not used by Android backend |
 | DMA-BUF | `zwp_linux_dmabuf_v1` | Zero-copy GPU buffers | Enabled by build; Pixman backend/Android presenter remain SHM-only |
@@ -790,38 +790,49 @@ file on disk and preserve original animated formats such as GIF.
 - Guests may briefly queue old-size buffers during rotation; kiosk shell
   reconfigures them when the new size arrives.
 
-### Output scaling and density mapping — implemented
+### Output scaling and density mapping — implemented (desktop default, mobile option)
 
 **Chosen method**
 
-- Android display density is mapped to an integer `wl_output.scale`:
-  `WaylandOutputScale.scaleForDensityDpi()` rounds `densityDpi / 160` to the
-  nearest integer and clamps to `1..4` (160/213 DPI -> 1, 240/300/320 DPI ->
-  2, 400/420/480 DPI -> 3, 560/640+ DPI -> 4).
-- The `:wayland-host` service receives the scale and density through
-  `MESSAGE_OUTPUT_CONFIG` and `WaylandNativeBridge.nativeSetOutputConfig`.
-  Startup values are also passed through `UDROID_OUTPUT_SCALE` /
-  `UDROID_OUTPUT_DENSITY_DPI` before `nativeStart` so the output is created at
-  the correct scale from the first frame.
+- uDroid is desktop-first, so the default Wayland output profile is
+  **Desktop (1×)**: `wl_output.scale = 1`, full screen logical workspace, and
+  physical head size unknown (`0×0 mm`) so clients use their standard 96-DPI
+  desktop fallback. This matches X11/Lorie's default 100% desktop scale.
+- **Mobile (match Android density)** is an explicit per-device option in
+  **More → Output scaling…** (persisted by `WaylandOutputModeStore` in
+  `wayland-output-mode.xml`). It maps Android `densityDpi` to an integer
+  `wl_output.scale` with `WaylandOutputScale.scaleForDensityDpi()`: rounded
+  `densityDpi / 160`, clamped `1..4` (160/213 DPI -> 1, 240/300/320 DPI -> 2,
+  400/420/480 DPI -> 3, 560/640+ DPI -> 4). Switching applies immediately
+  without restarting the compositor or guest.
+- `WaylandOutputScale.profileFor(mode, densityDpi)` computes the active
+  scale/density pair: Desktop sends `scale=1, density=0`; Mobile sends the
+  integer scale plus the real Android density. Density `0` is the
+  desktop/unknown-physical-size sentinel through
+  `MESSAGE_OUTPUT_CONFIG`/`WaylandNativeBridge.nativeSetOutputConfig`;
   `uwayland_backend_ops.set_output_config` keeps the backend boundary
   compositor-agnostic.
+- Startup values are passed through `UDROID_OUTPUT_SCALE` /
+  `UDROID_OUTPUT_DENSITY_DPI` before `nativeStart` so the output is created in
+  the right profile from the first frame.
 - Weston's Android backend sets the output scale before enabling the output
   and switches it at runtime with `weston_output_mode_set_native(..., scale)`.
   `weston_mode_switch_finish()` updates the logical output size and emits
   `wl_output.mode`/`wl_output.scale` events; kiosk shell reflows fullscreen
   clients. `android.c` additionally sends `wl_output.geometry` updates when
   the physical size changes.
-- The physical head dimensions are derived from Android `densityDpi`
-  (`mm = pixels * 25.4 / densityDpi`, rounded) rather than pixels treated as
-  millimeters or a fixed 96-DPI fallback. At 720x1519 / 300 DPI the head
-  reports 61x129 mm; at 160 DPI it reports 114x241 mm.
+- In Mobile mode the physical head dimensions are derived from Android
+  `densityDpi` (`mm = pixels * 25.4 / densityDpi`, rounded). At 720x1519 /
+  300 DPI the head reports 61x129 mm; at 160 DPI it reports 114x241 mm. In
+  Desktop mode the head reports `0x0 mm` so toolkits do not treat a 1× phone
+  panel as a 300-DPI desktop output.
 - Pointer, touch, and host-drag coordinates stay in Android output pixels and
   are converted with Weston's `weston_coord_global_from_output_point()` (the
   inverse output transform/scale matrix). Android drag coordinates and IME
   text/surrounding-text state are unchanged, so input hit-testing follows the
-  scaled logical output.
-- Non-divisible modes are padded: `convert_size_by_transform_scale()` floors
-  logical dimensions (720x1519 at scale 2 -> 360x759 logical, covering
+  selected logical output in either profile.
+- Non-divisible modes in Mobile mode are padded: `convert_size_by_transform_scale()`
+  floors logical dimensions (720x1519 at scale 2 -> 360x759 logical, covering
   720x1518 physical). The Android presenter copies only the covered rectangle
   and fills the remaining row/column black so stale pixels from a previous
   scale or resize never leak into the frame.
@@ -829,29 +840,35 @@ file on disk and preserve original animated formats such as GIF.
   when not overridden. The Debian Trixie Obsidian test guest's local
   `~/.local/share/applications/obsidian.desktop` and remembered launch record
   were migrated to remove the legacy `--force-device-scale-factor=1.0`
-  workaround; without it Obsidian creates 2x buffers at 300 DPI and 3x
-  buffers at 420 DPI. Do not pass that flag in Wayland guest launch commands.
+  workaround; without it Desktop keeps a 1× desktop layout and Mobile creates
+  2× buffers at 300 DPI / 3× at 420 DPI. Do not pass that flag in Wayland
+  guest launch commands.
 
 **Probe evidence**
 
-- On the Debian Trixie/Obsidian preview (device density 300), startup logs
-  reported `mode=720x1519 logical=360x759 scale=2 densityDpi=300
-  head=61x129mm`; Obsidian switched from a cropped/1x window to a crisp
-  full-width 2x surface after removing the forced scale flag.
-- `tools/wayland-probe.py density` changed `wm density` through 160, 240, 300,
-  and 420, verified the native `output config` log for each target
-  (`scale` 1/2/2/3, logical size, and physical mm), checked for forbidden
-  present/connect/fatal logs, kept the compositor PID unchanged, and restored
-  the previous density override.
-- `tools/wayland-probe.py resize` still passed after the scaling changes
+- Desktop default on the Debian Trixie/Obsidian preview (Android density 300)
+  logs `android output: scale=1 densityDpi=0 mode=720x1519
+  logical=720x1519 head=0x0mm`; Obsidian fills the full 720-pixel logical
+  desktop width and stays at 1× when `wm density` changes.
+- Mobile profile logs `scale=2 densityDpi=300 mode=720x1519 logical=360x759
+  head=61x129mm` at 300 DPI and `scale=3 densityDpi=420` at 420 DPI; Obsidian
+  creates 2×/3× buffers and matches Android density.
+- Switching **More → Output scaling…** between Desktop and Mobile applied
+  live without restarting the compositor (`PID 23721`), persisted the choice
+  in `wayland-output-mode.xml`, and restored Desktop `scale=1 densityDpi=0
+  head=0x0mm` on the return switch.
+- `tools/wayland-probe.py density` detects the persisted profile, cycles
+  `wm density` through 160, 240, 300, and 420, validates desktop or mobile
+  native output configs/geometry, checks for forbidden present/connect/fatal
+  logs, keeps the compositor PID unchanged, and restores the previous density
+  override.
+- `tools/wayland-probe.py resize` still passed after the profile changes
   (`720x1600 -> 720x1200 -> restored`; compositor PID unchanged).
-- Screenshots at 160/300/420 DPI showed Obsidian re-laying out at 1x/2x/3x
-  while Android system density changed in lockstep.
 
 **Known limitations**
 
-- Scaling is integer-only until `wp_fractional_scale_v1` is available in the
-  embedded Weston server (Weston 14).
+- Mobile scaling is integer-only until `wp_fractional_scale_v1` is available
+  in the embedded Weston server (Weston 14); Desktop is fixed at 1× for now.
 - `wl_output.transform` remains `normal`; Android rotation resizes the output
   mode rather than rotating the guest output.
 
@@ -1051,15 +1068,16 @@ relying only on temporary device scripts:
   libweston/Weston references, the backend vtable covers input/clipboard/
   text/drag hooks, Weston backend files and the three Weston patches exist,
   the library manifest owns the service/provider, and the protocol/JNI
-  contract includes geometry resize, drag, touch, gesture, IME, and clipboard
-  entries. It runs in CI.
+  contract includes geometry resize, output scaling/profile, drag, touch,
+  gesture, IME, and clipboard entries. It runs in CI.
 - **JVM unit probes** (`:wayland-host:testDebugUnitTest`) cover:
   `WaylandDragMime` (Samsung Files `text/plain` drags advertise
   `text/uri-list` + charset aliases; image/generic file cases; deduplication),
   the `WaylandServerProtocol` message/event numbering and wire key names for
   input, gestures, text input, clipboard, drag, resize, and output config,
-  `WaylandOutputScale` density/scale/physical-size math, and the clipboard
-  provider's file MIME/extension mapping.
+  `WaylandOutputScale` desktop/mobile profile math and density/scale/
+  physical-size mapping, and the clipboard provider's file MIME/extension
+  mapping.
 - **Device resize probe**: `tools/wayland-probe.py resize` runs against a dev
   build with the Wayland preview open. It changes `wm size`, waits for the
   geometry-only `update_surface ... (geometry)` log, asserts the compositor
@@ -1068,12 +1086,13 @@ relying only on temporary device scripts:
   appears, then restores the previous size and verifies the restore geometry
   event. `tools/test_wayland_probe.py` unit-tests the parser/analyzer logic
   without a device.
-- **Device density probe**: `tools/wayland-probe.py density` cycles Android
-  `wm density` through 160, 240, 300, and 420, validates each native
-  `output config` line (scale, logical dimensions, physical mm), checks for
-  forbidden logs, asserts the compositor PID stays unchanged, and restores
-  the previous density override. `tools/test_wayland_probe.py` covers the
-  parser/validator helpers.
+- **Device density probe**: `tools/wayland-probe.py density` reads the
+  persisted output profile from the app's `wayland-output-mode.xml`, cycles
+  Android `wm density` through 160, 240, 300, and 420, validates either the
+  unchanged desktop profile or each mobile `output config` line (scale,
+  logical dimensions, physical mm), checks for forbidden logs, asserts the
+  compositor PID stays unchanged, and restores the previous density override.
+  `tools/test_wayland_probe.py` covers the parser/validator helpers.
 - **CI enforcement**: `.github/workflows/android.yml` runs the architecture
   contract, probe-helper unit tests, and existing debug-helper tests on every
   Android build; `testDebugUnitTest` runs the Wayland JVM protocol tests.

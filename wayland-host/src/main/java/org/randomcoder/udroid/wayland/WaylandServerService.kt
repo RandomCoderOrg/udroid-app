@@ -27,7 +27,7 @@ class WaylandServerService : Service() {
     private var activeWidth = 0
     private var activeHeight = 0
     private var outputScale = 1
-    private var outputDensityDpi = 160
+    private var outputDensityDpi = 0
     private var appliedOutputScale = 0
     private var appliedOutputDensityDpi = 0
     private var statusClient: Messenger? = null

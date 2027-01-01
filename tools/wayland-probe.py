@@ -12,10 +12,12 @@ GEOMETRY_RE = re.compile(
     r"update_surface window=(?:0x0|null|\(nil\)) size=\d+x\d+ \(geometry\)"
 )
 OUTPUT_CONFIG_RE = re.compile(
-    r"output config: scale=(\d+) densityDpi=(\d+) "
+    r"(?:android output|output config): scale=(\d+) densityDpi=(\d+) "
     r"mode=(\d+)x(\d+) logical=(\d+)x(\d+) head=(\d+)x(\d+)mm"
 )
+OUTPUT_MODE_RE = re.compile(r'<string name="mode">([^<]+)</string>')
 DENSITY_PROBE_TARGETS = (160, 240, 300, 420)
+DESKTOP_SETTLE_SECONDS = 1.0
 FORBIDDEN_LOG_PATTERNS = (
     "ANativeWindow present failed",
     "connect: already connected",
@@ -28,7 +30,12 @@ def adb(args, *, serial=None, check=True):
     command = [os.environ.get("ADB", "adb")]
     if serial:
         command += ["-s", serial]
-    result = subprocess.run(command + args, capture_output=True, text=True)
+    result = subprocess.run(
+        command + args,
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
     if check and result.returncode:
         raise RuntimeError((result.stderr or result.stdout).strip())
     return result
@@ -60,10 +67,33 @@ def expected_scale_for_density(density_dpi):
 
 
 def expected_mm_for_pixels(pixels, density_dpi):
-    if pixels <= 0:
+    if pixels <= 0 or density_dpi <= 0:
         return 0
-    normalized = max(1, int(density_dpi))
-    return int(pixels * 25.4 / normalized + 0.5)
+    return int(pixels * 25.4 / int(density_dpi) + 0.5)
+
+
+def parse_output_mode(xml_text):
+    match = OUTPUT_MODE_RE.search(xml_text or "")
+    value = match.group(1) if match else None
+    if value in ("desktop", "mobile"):
+        return value
+    return "desktop"
+
+
+def read_output_mode(package, serial):
+    result = adb(
+        ["shell", f"run-as {package} cat shared_prefs/wayland-output-mode.xml"],
+        serial=serial,
+        check=False,
+    )
+    return parse_output_mode(result.stdout)
+
+
+def expected_output_profile(mode, density_dpi):
+    if mode == "mobile":
+        normalized = max(1, int(density_dpi))
+        return expected_scale_for_density(normalized), normalized
+    return 1, 0
 
 
 def parse_output_configs(text):
@@ -85,26 +115,30 @@ def parse_output_configs(text):
     return configs
 
 
-def validate_output_config(config, density_dpi):
+def validate_output_config(config, density_dpi, mode="mobile"):
     violations = []
-    if config["density"] != density_dpi:
+    expected_scale, expected_density = expected_output_profile(mode, density_dpi)
+    if config["density"] != expected_density:
         violations.append(
-            f"densityDpi {config['density']} != {density_dpi}"
+            f"densityDpi {config['density']} != {expected_density}"
         )
-    expected_scale = expected_scale_for_density(density_dpi)
     if config["scale"] != expected_scale:
         violations.append(
             f"scale {config['scale']} != {expected_scale}"
         )
     scale = max(1, config["scale"])
     for axis in ("width", "height"):
-        mode = config[f"mode_{axis}"]
+        mode_pixels = config[f"mode_{axis}"]
         logical = config[f"logical_{axis}"]
-        if logical != mode // scale:
+        if logical != mode_pixels // scale:
             violations.append(
-                f"logical {axis} {logical} != {mode}//{scale}"
+                f"logical {axis} {logical} != {mode_pixels}//{scale}"
             )
-        expected_mm = expected_mm_for_pixels(mode, density_dpi)
+        expected_mm = (
+            0
+            if mode == "desktop"
+            else expected_mm_for_pixels(mode_pixels, density_dpi)
+        )
         actual_mm = config[f"head_{axis}_mm"]
         if actual_mm != expected_mm:
             violations.append(
@@ -278,12 +312,23 @@ def probe_density(package, serial, timeout):
             "Wayland preview must be the foreground activity before running the density probe."
         )
 
+    mode = read_output_mode(package, serial)
     wm_density = adb(["shell", "wm", "density"], serial=serial).stdout
     physical_density = parse_physical_density(wm_density)
     if not physical_density:
         raise RuntimeError(f"Could not parse wm density output: {wm_density.strip()}")
     previous_override = parse_override_density(wm_density)
     current = previous_override or physical_density
+    baseline_configs = parse_output_configs(read_logcat(serial))
+    if baseline_configs:
+        baseline_violations = validate_output_config(
+            baseline_configs[-1], current, mode
+        )
+        if baseline_violations:
+            raise RuntimeError(
+                f"{mode} scaling baseline failed: "
+                + "; ".join(baseline_violations)
+            )
     active_density = current
     checked = []
     try:
@@ -292,24 +337,31 @@ def probe_density(package, serial, timeout):
                 continue
             adb(["logcat", "-c"], serial=serial, check=False)
             adb(["shell", "wm", "density", str(target)], serial=serial)
-            logs = wait_for_logs(
-                lambda text, wanted=target: any(
-                    config["density"] == wanted
-                    for config in parse_output_configs(text)
-                ),
-                serial,
-                timeout,
-            )
-            configs = [
-                config
-                for config in parse_output_configs(logs)
-                if config["density"] == target
-            ]
-            if not configs:
-                raise RuntimeError(
-                    f"no output config applied for density {target}"
+            if mode == "mobile":
+                logs = wait_for_logs(
+                    lambda text, wanted=target: any(
+                        config["density"] == wanted
+                        for config in parse_output_configs(text)
+                    ),
+                    serial,
+                    timeout,
                 )
-            violations = validate_output_config(configs[-1], target)
+                configs = [
+                    config
+                    for config in parse_output_configs(logs)
+                    if config["density"] == target
+                ]
+                if not configs:
+                    raise RuntimeError(
+                        f"no mobile output config applied for density {target}"
+                    )
+                violations = validate_output_config(configs[-1], target, mode)
+            else:
+                time.sleep(min(DESKTOP_SETTLE_SECONDS, max(0.1, timeout)))
+                logs = read_logcat(serial)
+                violations = []
+                for config in parse_output_configs(logs):
+                    violations.extend(validate_output_config(config, target, mode))
             for pattern in FORBIDDEN_LOG_PATTERNS:
                 if pattern in logs:
                     violations.append(f"unexpected log: {pattern}")
@@ -345,28 +397,36 @@ def probe_density(package, serial, timeout):
             adb(["shell", "wm", "density", "reset"], serial=serial)
 
     restore_density = previous_override or physical_density
-    if restore_density == active_density:
-        restore_logs = read_logcat(serial)
-    else:
-        restore_logs = wait_for_logs(
-            lambda text: any(
-                config["density"] == restore_density
-                for config in parse_output_configs(text)
-            ),
-            serial,
-            timeout,
-        )
-    restore_configs = [
-        config
-        for config in parse_output_configs(restore_logs)
-        if config["density"] == restore_density
-    ]
     if restore_density != active_density:
-        if not restore_configs:
-            raise RuntimeError(
-                f"no output config restored for density {restore_density}"
+        if mode == "mobile":
+            restore_logs = wait_for_logs(
+                lambda text: any(
+                    config["density"] == restore_density
+                    for config in parse_output_configs(text)
+                ),
+                serial,
+                timeout,
             )
-        restore_violations = validate_output_config(restore_configs[-1], restore_density)
+            restore_configs = [
+                config
+                for config in parse_output_configs(restore_logs)
+                if config["density"] == restore_density
+            ]
+            if not restore_configs:
+                raise RuntimeError(
+                    f"no mobile output config restored for density {restore_density}"
+                )
+            restore_violations = validate_output_config(
+                restore_configs[-1], restore_density, mode
+            )
+        else:
+            time.sleep(min(DESKTOP_SETTLE_SECONDS, max(0.1, timeout)))
+            restore_logs = read_logcat(serial)
+            restore_violations = []
+            for config in parse_output_configs(restore_logs):
+                restore_violations.extend(
+                    validate_output_config(config, restore_density, mode)
+                )
         for pattern in FORBIDDEN_LOG_PATTERNS:
             if pattern in restore_logs:
                 restore_violations.append(f"unexpected log: {pattern}")
@@ -405,7 +465,7 @@ def probe_density(package, serial, timeout):
             f"{pids_before} -> {pids_final}"
         )
     print(
-        "Wayland density probe passed: "
+        f"Wayland density probe passed ({mode} scaling): "
         f"{current} -> {', '.join(str(value) for value in checked) or 'unchanged'} "
         f"-> {restore_density}; compositor PID {pids_final[0]} unchanged"
     )
