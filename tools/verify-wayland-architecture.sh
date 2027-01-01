@@ -105,6 +105,13 @@ require_text "tools/wayland-embed/backends/weston/fractional_scale.c" 'wp_fracti
 require_text "tools/wayland-embed/backends/weston/fractional_scale.c" 'wp_fractional_scale_v1_send_preferred_scale'
 require_text "tools/wayland-embed/meson.build" 'fractional-scale-v1-protocol.c'
 
+require_file "app/src/main/cpp/zero_copy_probe.cpp"
+require_file "app/src/main/java/org/randomcoder/udroid/zerocopy/ZeroCopyProbeGeometry.kt"
+require_file "app/src/dev/java/org/randomcoder/udroid/zerocopy/ZeroCopyPresenterProbeActivity.kt"
+require_file "app/src/dev/java/org/randomcoder/udroid/zerocopy/ZeroCopyPresenterProbeView.kt"
+require_text "app/src/main/cpp/zero_copy_probe.cpp" 'AHardwareBuffer EGLImage import failed'
+require_text "app/src/main/cpp/zero_copy_probe.cpp" 'cpu_copy_bytes_ = 0'
+require_file "tools/zerocopy-probe.py"
 require_file "tools/wayland-probe-client/udroid-wayland-probe.c"
 require_file "tools/build-wayland-probe-client.sh"
 require_text "tools/wayland-probe-client/udroid-wayland-probe.c" 'zwp_text_input_v3'

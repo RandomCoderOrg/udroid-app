@@ -6,6 +6,7 @@ add_library(
     udroid_ahb_presenter
     SHARED
     ahb_surface_presenter.cpp
+    zero_copy_probe.cpp
 )
 
 target_compile_options(

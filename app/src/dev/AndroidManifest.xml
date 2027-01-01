@@ -10,5 +10,10 @@
             android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize"
             android:exported="true"
             android:screenOrientation="fullSensor" />
+        <activity
+            android:name=".zerocopy.ZeroCopyPresenterProbeActivity"
+            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|density"
+            android:exported="true"
+            android:launchMode="singleTop" />
     </application>
 </manifest>

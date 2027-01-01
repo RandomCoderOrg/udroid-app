@@ -12,6 +12,7 @@ from results produced by another.
 | How is the remaining gfxstream work staged? | [`GFXSTREAM_SHIPPING_TODO.md`](GFXSTREAM_SHIPPING_TODO.md) |
 | How should Venus/gfxstream frame latency be captured? | [`VENUS_PERFETTO_PROFILING.md`](VENUS_PERFETTO_PROFILING.md) |
 | What is the Wayland runtime plan and how is it validated? | [`WAYLAND_RUNTIME_PLAN.md`](WAYLAND_RUNTIME_PLAN.md) |
+| How is the zero-copy AHardwareBuffer/EGLImage Wayland presenter probe validated? | [`ZERO_COPY_WAYLAND_PRESENTER_PROBE.md`](ZERO_COPY_WAYLAND_PRESENTER_PROBE.md) |
 | How are Wayland input, IME, clipboard, cursor, and surface lifecycle bridged to Android? | [`WAYLAND_ANDROID_BRIDGE.md`](WAYLAND_ANDROID_BRIDGE.md) |
 | Which Android Linux Terminal implementation details are reusable? | [`AOSP_TERMINAL_REFERENCE.md`](AOSP_TERMINAL_REFERENCE.md) |
 | What did the semaphore and ownership investigation establish? | [`2026-09-06-semaphore-lifecycle.md`](2026-09-06-semaphore-lifecycle.md) |
