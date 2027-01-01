@@ -14,13 +14,17 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Log
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.Surface
 import android.view.View
@@ -66,6 +70,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private var outputDensityDpi = 0
     private var outputScale = 1
     private var outputFractionalScale = 1.0
+    private var outputTransform = 0
     private var outputMode = WaylandOutputMode.DESKTOP
     private val outputModeStore by lazy { WaylandOutputModeStore(this) }
     private var startRequested = false
@@ -87,13 +92,30 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private val clipboardListener =
         ClipboardManager.OnPrimaryClipChangedListener { onAndroidClipboardChanged() }
 
+    private val displayListener =
+        object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+
+            override fun onDisplayRemoved(displayId: Int) = Unit
+
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) {
+                    updateOutputConfig(resources.configuration)
+                }
+            }
+        }
+
     private val connection =
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 val service = (binder as? RuntimeSupervisorService.RuntimeBinder)?.service()
                 runtimeService = service
                 service?.setWaylandEventListener(this@WaylandSessionActivity)
-                service?.configureWaylandOutput(outputScale, outputDensityDpi)
+                service?.configureWaylandOutput(
+                    outputScale,
+                    outputDensityDpi,
+                    outputTransform,
+                )
                 if (surface != null && surfaceWidth > 0 && surfaceHeight > 0) {
                     service?.updateWaylandSurface(surface, surfaceWidth, surfaceHeight)
                     ensureStarted()
@@ -587,8 +609,22 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         outputScale = profile.scale
         outputDensityDpi = profile.densityDpi
         outputFractionalScale = profile.fractionalScale
-        runtimeService?.configureWaylandOutput(outputScale, outputDensityDpi)
+        outputTransform = currentOutputTransform()
+        runtimeService?.configureWaylandOutput(
+            outputScale,
+            outputDensityDpi,
+            outputTransform,
+        )
     }
+
+    @Suppress("DEPRECATION")
+    private fun currentOutputTransform(): Int =
+        when (windowManager.defaultDisplay.rotation) {
+            Surface.ROTATION_90 -> 1
+            Surface.ROTATION_180 -> 2
+            Surface.ROTATION_270 -> 3
+            else -> 0
+        }
 
     private fun syncOutputModeFromStore() {
         val stored = outputModeStore.load()
@@ -613,6 +649,8 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     override fun onStart() {
         super.onStart()
         displayView.requestFocus()
+        getSystemService(DisplayManager::class.java)
+            .registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         clipboardManager.addPrimaryClipChangedListener(clipboardListener)
         bound =
             bindService(
@@ -730,6 +768,10 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                             displayView.cancelDragAndDrop()
                             Log.d(PROBE_LOG_TAG, "probe_cancel_android_drag")
                         }
+                        "hide_keyboard" -> {
+                            displayView.hideSoftKeyboard()
+                            Log.d(PROBE_LOG_TAG, "probe_hide_keyboard")
+                        }
                         "output_mode" -> {
                             val mode =
                                 WaylandOutputMode.fromStorage(intent.getStringExtra("mode"))
@@ -767,6 +809,8 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
             unbindService(connection)
             bound = false
         }
+        getSystemService(DisplayManager::class.java)
+            .unregisterDisplayListener(displayListener)
         runCatching { clipboardManager.removePrimaryClipChangedListener(clipboardListener) }
         runtimeService = null
         startRequested = false

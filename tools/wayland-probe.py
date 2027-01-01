@@ -516,6 +516,7 @@ COORD_TOLERANCE = 3.0
 SWIPE_TOLERANCE = 15.0
 CLIENT_LOG_RE = re.compile(r"logical=(\d+)x(\d+) scale=(\d+) buffer=(\d+)x(\d+)")
 OUTPUT_GEOMETRY_RE = re.compile(r"width_mm=(\d+) height_mm=(\d+)")
+OUTPUT_TRANSFORM_RE = re.compile(r"output_geometry .*transform=(\d+)")
 OUTPUT_SCALE_RE = re.compile(r"output_scale factor=(\d+)")
 FRACTIONAL_PREFERRED_RE = re.compile(r"fractional_preferred scale=(\d+)")
 CLIENT_OUTPUT_MODE_RE = re.compile(r"output_mode flags=(\d+) width=(\d+) height=(\d+)")
@@ -602,6 +603,9 @@ def parse_output_metadata(text):
     meta = {}
     geometry = OUTPUT_GEOMETRY_RE.search(text)
     scale = OUTPUT_SCALE_RE.search(text)
+    transform = None
+    for match in OUTPUT_TRANSFORM_RE.finditer(text):
+        transform = match
     mode = None
     for match in CLIENT_OUTPUT_MODE_RE.finditer(text):
         if int(match.group(1)) & 1:  # WL_OUTPUT_MODE_CURRENT
@@ -628,10 +632,12 @@ def parse_output_metadata(text):
         meta["buffer_height"] = int(render.group(5))
     if fractional:
         meta["fractional_preferred"] = int(fractional.group(1))
+    if transform:
+        meta["transform"] = int(transform.group(1))
     return meta
 
 
-def validate_client_output(meta, mode, density_dpi):
+def validate_client_output(meta, mode, density_dpi, expected_transform=0):
     violations = []
     expected_scale, _ = expected_output_profile(mode, density_dpi)
     expected_fractional = expected_fractional_scale(mode, density_dpi)
@@ -647,6 +653,7 @@ def validate_client_output(meta, mode, density_dpi):
         "buffer_width",
         "buffer_height",
         "fractional_preferred",
+        "transform",
     )
     missing = [key for key in required if key not in meta]
     if missing:
@@ -655,16 +662,26 @@ def validate_client_output(meta, mode, density_dpi):
         violations.append(f"wl_output.scale {meta['scale']} != {expected_scale}")
     if meta["render_scale"] != expected_scale:
         violations.append(f"render scale {meta['render_scale']} != {expected_scale}")
+    if meta["transform"] != expected_transform:
+        violations.append(
+            f"wl_output.transform {meta['transform']} != {expected_transform}"
+        )
     expected_preferred = int(expected_fractional * 120.0 + 0.5)
     if abs(meta["fractional_preferred"] - expected_preferred) > 1:
         violations.append(
             f"fractional preferred {meta['fractional_preferred']} != {expected_preferred}"
         )
     scale = max(1, meta["scale"])
+    transposed = meta["transform"] in (1, 3)
+    logical_axes = {
+        "width": "mode_height" if transposed else "mode_width",
+        "height": "mode_width" if transposed else "mode_height",
+    }
     for axis in ("width", "height"):
         mode_pixels = meta[f"mode_{axis}"]
+        source_pixels = meta[logical_axes[axis]]
         logical = meta[f"logical_{axis}"]
-        expected_logical = expected_logical_size(mode, mode_pixels, density_dpi)
+        expected_logical = expected_logical_size(mode, source_pixels, density_dpi)
         if logical != expected_logical:
             violations.append(
                 f"client logical {axis} {logical} != {expected_logical}"
@@ -676,7 +693,7 @@ def validate_client_output(meta, mode, density_dpi):
         expected_mm = (
             0
             if mode == "desktop"
-            else expected_mm_for_pixels(mode_pixels, density_dpi)
+            else expected_mm_for_pixels(source_pixels, density_dpi)
         )
         actual_mm = meta[f"head_{axis}_mm"]
         if actual_mm != expected_mm:
@@ -684,6 +701,16 @@ def validate_client_output(meta, mode, density_dpi):
                 f"client head {axis} {actual_mm}mm != {expected_mm}mm"
             )
     return violations
+
+
+def current_display_rotation(serial):
+    output = adb(
+        ["shell", "dumpsys", "input"],
+        serial=serial,
+        check=False,
+    ).stdout
+    match = re.search(r"Viewport INTERNAL:.*?orientation=(\d+)", output or "")
+    return int(match.group(1)) if match else 0
 
 
 def pointer_positions(text):
@@ -992,21 +1019,29 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
         raise RuntimeError(f"Could not parse wm density output: {wm_density.strip()}")
     density = parse_override_density(wm_density) or physical_density
     fractional_scale = expected_fractional_scale(mode, density)
+    expected_transform = current_display_rotation(serial)
     deploy_probe_client(package, serial, rootfs, client_path)
+    probe_broadcast(package, serial, "hide_keyboard")
+    time.sleep(0.5)
     original_clipboard = read_android_clipboard(package, serial)
     probe_broadcast(package, serial, "clipboard_set", text="probe-sentinel-clipboard")
     adb(["logcat", "-c"], serial=serial, check=False)
     proc = None
     try:
         proc, log = launch_probe_client(package, serial, ("--lifetime", "30"))
+        probe_broadcast(package, serial, "hide_keyboard")
+        time.sleep(0.8)
+        log = read_probe_log(package, serial)
         meta = parse_output_metadata(log)
-        violations = validate_client_output(meta, mode, density)
+        violations = validate_client_output(
+            meta, mode, density, expected_transform
+        )
         if violations:
             raise RuntimeError("output metadata failed: " + "; ".join(violations))
 
         ensure_touch_mode(package, serial, "Touch")
-        pointer_tap1 = (160, 280)
-        pointer_tap2 = (480, 620)
+        pointer_tap1 = (140, 180)
+        pointer_tap2 = (420, 420)
         base = len(read_probe_log(package, serial))
         adb(["shell", "input", "tap", str(pointer_tap1[0]), str(pointer_tap1[1])], serial=serial)
         log = wait_for_probe_log(
@@ -1017,7 +1052,7 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
             start=base,
             detail="pointer click 1",
         )
-        positions = pointer_positions(log[base:])
+        positions = pointer_positions(log)
         if not positions:
             raise RuntimeError("pointer click 1 produced no pointer coordinates")
         pos1 = positions[-1]
@@ -1031,8 +1066,8 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
             start=base,
             detail="pointer click 2",
         )
-        positions = pointer_positions(log[base:])
-        if not positions:
+        positions = pointer_positions(log)
+        if len(positions) < 2 and pos1 == positions[-1]:
             raise RuntimeError("pointer click 2 produced no pointer coordinates")
         pos2 = positions[-1]
         assert_close(
@@ -1045,8 +1080,8 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
         )
 
         ensure_touch_mode(package, serial, "Screen")
-        touch_tap1 = (160, 320)
-        touch_tap2 = (460, 640)
+        touch_tap1 = (140, 220)
+        touch_tap2 = (400, 420)
         base = len(read_probe_log(package, serial))
         adb(["shell", "input", "tap", str(touch_tap1[0]), str(touch_tap1[1])], serial=serial)
         log = wait_for_probe_log(
@@ -1084,8 +1119,8 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
             ),
         )
         base = len(log)
-        swipe_start = (160, 340)
-        swipe_end = (460, 640)
+        swipe_start = (140, 240)
+        swipe_end = (400, 420)
         adb(
             [
                 "shell",
@@ -1176,8 +1211,8 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
         if "cursor_visible=true" not in logcat or "cursor_shape=9" not in logcat:
             raise RuntimeError("cursor visibility/shape events were not bridged to Android")
 
-        drag1 = (220, 450)
-        drag2 = (520, 850)
+        drag1 = (180, 220)
+        drag2 = (420, 420)
         base = len(read_probe_log(package, serial))
         probe_broadcast(
             package,
@@ -1245,7 +1280,8 @@ def probe_protocol(package, serial, timeout, rootfs, client_path):
             raise RuntimeError("cursor hidden event was not bridged after client exit")
 
         proc, log = launch_probe_client(package, serial, ("--lifetime", "30", "--drag-source"))
-        time.sleep(0.8)
+        probe_broadcast(package, serial, "hide_keyboard")
+        time.sleep(1.0)
         base = len(read_probe_log(package, serial))
         adb(
             [

@@ -28,8 +28,10 @@ class WaylandServerService : Service() {
     private var activeHeight = 0
     private var outputScale = 1
     private var outputDensityDpi = 0
+    private var outputTransform = 0
     private var appliedOutputScale = 0
     private var appliedOutputDensityDpi = 0
+    private var appliedOutputTransform = -1
     private var statusClient: Messenger? = null
     private var bootId: String? = null
 
@@ -290,8 +292,12 @@ class WaylandServerService : Service() {
             WaylandOutputScale.normalizeDensityDpi(
                 data.getInt(WaylandServerProtocol.KEY_DENSITY_DPI, outputDensityDpi),
             )
+        outputTransform =
+            data.getInt(WaylandServerProtocol.KEY_OUTPUT_TRANSFORM, outputTransform)
+                .coerceIn(0, 3)
         appliedOutputScale = 0
         appliedOutputDensityDpi = 0
+        appliedOutputTransform = -1
         val runtimeDirectory =
             requireNotNull(data.getString(WaylandServerProtocol.KEY_RUNTIME_DIRECTORY)) {
                 "Missing Wayland runtime directory"
@@ -336,9 +342,20 @@ class WaylandServerService : Service() {
             WaylandOutputScale.normalizeDensityDpi(
                 message.data.getInt(WaylandServerProtocol.KEY_DENSITY_DPI, outputDensityDpi),
             )
-        if (scale == outputScale && density == outputDensityDpi) return
+        val transform =
+            message.data
+                .getInt(WaylandServerProtocol.KEY_OUTPUT_TRANSFORM, outputTransform)
+                .coerceIn(0, 3)
+        if (
+            scale == outputScale &&
+                density == outputDensityDpi &&
+                transform == outputTransform
+        ) {
+            return
+        }
         outputScale = scale
         outputDensityDpi = density
+        outputTransform = transform
         if (nativeStarted.get()) applyOutputConfig()
     }
 
@@ -346,17 +363,24 @@ class WaylandServerService : Service() {
         if (!nativeStarted.get()) return
         if (
             appliedOutputScale == outputScale &&
-                appliedOutputDensityDpi == outputDensityDpi
+                appliedOutputDensityDpi == outputDensityDpi &&
+                appliedOutputTransform == outputTransform
         ) {
             return
         }
-        val applied = WaylandNativeBridge.nativeSetOutputConfig(outputScale, outputDensityDpi)
+        val applied =
+            WaylandNativeBridge.nativeSetOutputConfig(
+                outputScale,
+                outputDensityDpi,
+                outputTransform,
+            )
         if (!applied) {
             Log.w(TAG, "Could not apply Wayland output config")
             return
         }
         appliedOutputScale = outputScale
         appliedOutputDensityDpi = outputDensityDpi
+        appliedOutputTransform = outputTransform
     }
 
     private fun prepareRuntime(
@@ -470,6 +494,7 @@ class WaylandServerService : Service() {
         WaylandNativeBridge.ensureLoaded(this)
         Os.setenv("UDROID_OUTPUT_SCALE", outputScale.toString(), true)
         Os.setenv("UDROID_OUTPUT_DENSITY_DPI", outputDensityDpi.toString(), true)
+        Os.setenv("UDROID_OUTPUT_TRANSFORM", outputTransform.toString(), true)
         val started =
             WaylandNativeBridge.nativeStart(
                 currentSurface,
@@ -515,6 +540,7 @@ class WaylandServerService : Service() {
             activeHeight = 0
             appliedOutputScale = 0
             appliedOutputDensityDpi = 0
+            appliedOutputTransform = -1
             runCatching {
                 val socket = WaylandRuntimePaths.displaySocket(this)
                 if (socket.exists()) socket.delete()

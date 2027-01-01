@@ -151,7 +151,7 @@ final class WaylandNativeBridge {
 
     static native boolean nativeResizeSurface(int width, int height);
 
-    static native boolean nativeSetOutputConfig(int scale, int densityDpi);
+    static native boolean nativeSetOutputConfig(int scale, int densityDpi, int transform);
 
     static native void nativePointerMotionAbsolute(double x, double y);
 

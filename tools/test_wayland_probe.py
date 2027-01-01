@@ -156,6 +156,27 @@ class WaylandProbeTest(unittest.TestCase):
             [],
             WAYLAND_PROBE.validate_client_output(desktop_meta, "desktop", 300),
         )
+        rotated_log = "\n".join(
+            [
+                "output_geometry x=0 y=0 width_mm=131 height_mm=55 make=uDroid model=Android transform=1",
+                "output_scale factor=2",
+                "output_mode flags=3 width=647 height=1547 refresh=60000",
+                "fractional_preferred scale=225",
+                "render logical=825x345 scale=2 buffer=1650x690",
+            ]
+        )
+        rotated_meta = WAYLAND_PROBE.parse_output_metadata(rotated_log)
+        self.assertEqual(
+            [],
+            WAYLAND_PROBE.validate_client_output(
+                rotated_meta, "mobile", 300, expected_transform=1
+            ),
+        )
+        self.assertTrue(
+            WAYLAND_PROBE.validate_client_output(
+                rotated_meta, "mobile", 300, expected_transform=0
+            )
+        )
 
     def test_parses_pointer_touch_and_drag_event_coordinates(self):
         text = "\n".join(

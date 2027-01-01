@@ -825,9 +825,20 @@ file on disk and preserve original animated formats such as GIF.
     and re-emits `xdg-output` logical size / kiosk reflow events.
 - `WaylandOutputScale.profileFor(mode, densityDpi)` computes the host profile.
   `MESSAGE_OUTPUT_CONFIG`/`WaylandNativeBridge.nativeSetOutputConfig(scale,
-  densityDpi)` carries scale and density through
+  densityDpi, transform)` carries scale, density, and display transform through
   `uwayland_backend_ops.set_output_config`; startup values are seeded through
-  `UDROID_OUTPUT_SCALE` and `UDROID_OUTPUT_DENSITY_DPI` before `nativeStart`.
+  `UDROID_OUTPUT_SCALE`, `UDROID_OUTPUT_DENSITY_DPI`, and
+  `UDROID_OUTPUT_TRANSFORM` before `nativeStart`.
+- **Output transform**: `WaylandSessionActivity` maps Android display rotation
+  (`0/1/2/3`) to `wl_output.transform` (`normal/90/180/270`), updated from
+  `onConfigurationChanged` and a `DisplayManager.DisplayListener` so 1<->3
+  rotation changes are noticed even though both are landscape. For 90/270 the
+  native mode dimensions are transposed so `wl_output` logical dimensions stay
+  aligned with the Android surface orientation. The CPU presenter rotates and
+  copies the native Pixman renderbuffer into the current-orientation
+  `ANativeWindow` buffer; pixel input maps surface coordinates directly to
+  logical coordinates using the fractional scale (surface orientation already
+  matches logical orientation).
 - In Mobile mode the physical head dimensions are derived from Android
   `densityDpi` (`mm = pixels * 25.4 / densityDpi`, rounded). At 720x1519 /
   300 DPI the head reports 61x129 mm; at 160 DPI it reports 114x241 mm. In
@@ -835,8 +846,8 @@ file on disk and preserve original animated formats such as GIF.
   panel as a 300-DPI desktop output.
 - Uncovered fractional edges are padded black: the presenter computes covered
   physical pixels with `ceil(logical * fractional_scale)` and fills any
-  remainder black so stale pixels from a previous scale never leak into the
-  frame.
+  remainder black so stale pixels from a previous scale/rotation never leak
+  into the frame.
 - Obsidian/Electron previously carried a legacy
   `--force-device-scale-factor=1.0` workaround in its desktop override and
   remembered launch record; that was removed so Desktop stays 1× and Mobile
@@ -847,19 +858,26 @@ file on disk and preserve original animated formats such as GIF.
 
 - Desktop default on Debian Trixie/Obsidian (Android density 300) logs
   `android output: scale=1 densityDpi=0 mode=720x1519 logical=720x1519
-  head=0x0mm fractional=1.0000`; Obsidian fills the 720-pixel logical desktop
-  width and does not rescale when `wm density` changes.
+  head=0x0mm fractional=1.0000 transform=0`; Obsidian fills the 720-pixel
+  logical desktop width and does not rescale when `wm density` changes.
 - Mobile profile at 300 DPI logs `scale=2 densityDpi=300 mode=720x1519
   logical=384x810 head=61x129mm fractional=1.8750`; at 420 DPI it logs
   `scale=3 densityDpi=420 mode=720x1519 logical=274x578 head=44x92mm
   fractional=2.6250`. `tools/wayland-probe.py density` cycles 160/240/300/420
   and validates scale, fractional scale, logical size, and physical mm.
+- Rotation at live desktop rotation 1, 2, and 3 logs `transform=1/2/3` (with
+  transposed mode dimensions for 90/270) and keeps the compositor PID
+  unchanged. `tools/wayland-probe.py protocol` passed at rotation 0/1/2/3 at
+  Mobile 1.875×, validating output transform/logical metadata, pointer/touch
+  coordinate deltas, keyboard, IME, clipboard, cursor, and both drag paths.
 - `tools/wayland-probe.py resize` still passed after the profile changes.
 
 **Known limitations**
 
 - Fractional scaling is density-derived (`densityDpi / 160`) with integer
   `wl_output.scale` fallback; there is no independent fractional slider yet.
+- Flips (`flipped*` transforms) are not exposed; Android rotations map to
+  normal/90/180/270 only.
 
 ### Cross-toolkit desktop/mobile validation — verified
 
@@ -1133,9 +1151,10 @@ relying only on temporary device scripts:
     coordinates and payload, and guest→Android drag handoff/roundtrip.
 
   Debug-only ADB broadcast hooks in `WaylandSessionActivity` drive IME commit,
-  clipboard set/get, host drag simulation, cursor logs, and profile changes;
-  they are compiled only for debug builds (`BuildConfig.DEBUG`). The probe
-  passed on device at Desktop 1×, Mobile 1.875×, and Mobile 2.625× with the
+  clipboard set/get, host drag simulation, cursor logs, keyboard dismissal
+  (`hide_keyboard`), and profile changes; they are compiled only for debug
+  builds (`BuildConfig.DEBUG`). The probe passed on device at Desktop 1×,
+  Mobile 1.875×, Mobile 2.625×, and at display rotations 0/1/2/3 with the
   compositor PID unchanged.
 - **CI enforcement**: `.github/workflows/android.yml` runs the architecture
   contract, probe-helper unit tests, and existing debug-helper tests on every
@@ -1149,8 +1168,6 @@ previously froze the last presented frame.
 
 - Optionally map guest Wayland drag icon surfaces to Android drag shadows and
   report Android drop results back to guest data sources.
-- Optionally add `wp_fractional_scale_v1`/output transform after the integer
-  scale baseline (Weston 14 server does not expose fractional scale).
 - Extend the committed guest protocol probe with multi-touch gestures,
   image/URI rich clipboard/drag payloads, and cursor-shape visual comparison
   beyond the current pointer/touch/keyboard/IME/text clipboard/host- and

@@ -69,6 +69,7 @@ struct android_backend {
 	int output_scale;
 	int output_density_dpi;
 	double output_fractional_scale;
+	int output_transform;
 	double pointer_x;
 	double pointer_y;
 	bool client_cursor_visible;
@@ -101,6 +102,47 @@ android_fractional_scale_for_density(int density_dpi)
 	if (scale > 4.0)
 		scale = 4.0;
 	return scale;
+}
+
+static int
+android_normalize_transform(int transform)
+{
+	if (transform < 0 || transform > 3)
+		return WL_OUTPUT_TRANSFORM_NORMAL;
+	return transform;
+}
+
+static bool
+android_transform_transposes(int transform)
+{
+	return transform == WL_OUTPUT_TRANSFORM_90 ||
+	       transform == WL_OUTPUT_TRANSFORM_270;
+}
+
+static void
+android_mode_size_for_transform(int surface_width, int surface_height,
+				int transform, int *mode_width, int *mode_height)
+{
+	if (android_transform_transposes(transform)) {
+		*mode_width = surface_height;
+		*mode_height = surface_width;
+	} else {
+		*mode_width = surface_width;
+		*mode_height = surface_height;
+	}
+}
+
+static void
+android_surface_size_for_mode(int mode_width, int mode_height, int transform,
+			      int *surface_width, int *surface_height)
+{
+	if (android_transform_transposes(transform)) {
+		*surface_width = mode_height;
+		*surface_height = mode_width;
+	} else {
+		*surface_width = mode_width;
+		*surface_height = mode_height;
+	}
 }
 
 static int
@@ -183,27 +225,78 @@ android_present_to_buffer(struct android_output *output,
 			  const uint8_t *src, int src_stride, int image_width,
 			  int image_height, ANativeWindow_Buffer *buffer)
 {
-	uint8_t *dst = (uint8_t *) buffer->bits;
-	int buffer_width = MIN(buffer->width, buffer->stride);
+	const uint32_t *src_pixels = (const uint32_t *) src;
+	uint32_t *dst_pixels = (uint32_t *) buffer->bits;
+	int dst_stride = buffer->stride;
+	int dst_width = MIN(buffer->width, buffer->stride);
+	int dst_height = buffer->height;
 	double scale = backend->output_fractional_scale > 0.0 ?
 		backend->output_fractional_scale : 1.0;
-	int rendered_width = (int) ceil((double) output->base.width * scale);
-	int rendered_height = (int) ceil((double) output->base.height * scale);
-	int used_width = MIN(rendered_width, MIN(image_width, buffer_width));
-	int used_height = MIN(rendered_height, MIN(image_height, buffer->height));
-	int row_bytes = MIN(used_width * 4, MIN(buffer->stride * 4, src_stride));
-	int y;
+	int used_w;
+	int used_h;
+	int dst_used_w;
+	int dst_used_h;
+	int copy_w;
+	int copy_h;
+	int x, y;
 
-	for (y = 0; y < used_height; y++) {
-		uint8_t *dst_row = dst + y * buffer->stride * 4;
-
-		memcpy(dst_row, src + y * src_stride, row_bytes);
-		if (used_width < buffer_width)
-			memset(dst_row + used_width * 4, 0,
-			       (buffer_width - used_width) * 4);
+	if (android_transform_transposes(backend->output_transform)) {
+		used_w = (int) ceil((double) output->base.height * scale);
+		used_h = (int) ceil((double) output->base.width * scale);
+		dst_used_w = used_h;
+		dst_used_h = used_w;
+	} else {
+		used_w = (int) ceil((double) output->base.width * scale);
+		used_h = (int) ceil((double) output->base.height * scale);
+		dst_used_w = used_w;
+		dst_used_h = used_h;
 	}
-	for (; y < buffer->height; y++)
-		memset(dst + y * buffer->stride * 4, 0, buffer_width * 4);
+	used_w = MIN(used_w, image_width);
+	used_h = MIN(used_h, image_height);
+	dst_used_w = MIN(dst_used_w, dst_width);
+	dst_used_h = MIN(dst_used_h, dst_height);
+	copy_w = dst_used_w;
+	copy_h = dst_used_h;
+
+	for (y = 0; y < copy_h; y++) {
+		uint32_t *dst_row = dst_pixels + y * dst_stride;
+
+		for (x = 0; x < copy_w; x++) {
+			int sx;
+			int sy;
+
+			switch (backend->output_transform) {
+			case WL_OUTPUT_TRANSFORM_90:
+				sx = y;
+				sy = used_h - 1 - x;
+				break;
+			case WL_OUTPUT_TRANSFORM_180:
+				sx = used_w - 1 - x;
+				sy = used_h - 1 - y;
+				break;
+			case WL_OUTPUT_TRANSFORM_270:
+				sx = used_w - 1 - y;
+				sy = x;
+				break;
+			case WL_OUTPUT_TRANSFORM_NORMAL:
+			default:
+				sx = x;
+				sy = y;
+				break;
+			}
+			/* Pad any uncovered edge with opaque black. */
+			if (sx < 0 || sy < 0 || sx >= image_width ||
+			    sy >= image_height)
+				dst_row[x] = 0xff000000;
+			else
+				dst_row[x] = src_pixels[sy * (src_stride / 4) + sx];
+		}
+		if (copy_w < dst_width)
+			memset(dst_row + copy_w, 0, (size_t) (dst_width - copy_w) * 4);
+	}
+	for (; y < dst_height; y++)
+		memset(dst_pixels + y * dst_stride, 0,
+		       (size_t) dst_width * 4);
 }
 
 static int
@@ -373,8 +466,8 @@ android_output_enable(struct weston_output *base)
 	output->needs_full_present = true;
 
 	if (backend->window) {
-		ANativeWindow_setBuffersGeometry(backend->window, options.fb_size.width,
-						 options.fb_size.height,
+		ANativeWindow_setBuffersGeometry(backend->window, backend->width,
+						 backend->height,
 						 WINDOW_FORMAT_RGBX_8888);
 	}
 
@@ -442,6 +535,7 @@ udroid_android_backend_init(struct weston_compositor *ec, ANativeWindow *window,
 	{
 		const char *scale_value = getenv("UDROID_OUTPUT_SCALE");
 		const char *dpi_value = getenv("UDROID_OUTPUT_DENSITY_DPI");
+		const char *transform_value = getenv("UDROID_OUTPUT_TRANSFORM");
 		if (scale_value) {
 			int scale = atoi(scale_value);
 			if (scale >= 1 && scale <= 4)
@@ -452,6 +546,9 @@ udroid_android_backend_init(struct weston_compositor *ec, ANativeWindow *window,
 			if (dpi >= 0)
 				b->output_density_dpi = dpi;
 		}
+		if (transform_value)
+			b->output_transform =
+				android_normalize_transform(atoi(transform_value));
 	}
 	b->output_fractional_scale =
 		android_fractional_scale_for_density(b->output_density_dpi);
@@ -575,21 +672,25 @@ udroid_android_backend_update_surface(ANativeWindow *window, int width, int heig
 
 	if (!b->window)
 		return;
-	ANativeWindow_setBuffersGeometry(b->window, width, height,
+	if (width > 0 && height > 0) {
+		b->width = width;
+		b->height = height;
+	}
+	ANativeWindow_setBuffersGeometry(b->window, b->width, b->height,
 					 WINDOW_FORMAT_RGBX_8888);
 	if (!have_output)
 		return;
+	android_mode_size_for_transform(b->width, b->height,
+					b->output_transform, &mode.width,
+					&mode.height);
 	if (b->output->base.current_mode &&
-	    b->output->base.current_mode->width == width &&
-	    b->output->base.current_mode->height == height)
+	    b->output->base.current_mode->width == mode.width &&
+	    b->output->base.current_mode->height == mode.height)
 		return;
 
-	memset(&mode, 0, sizeof(mode));
-	mode.width = width;
-	mode.height = height;
 	mode.refresh = b->refresh;
 	mode.flags = WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED;
-	android_backend_update_physical_size(b, width, height);
+	android_backend_update_physical_size(b, b->width, b->height);
 	if (weston_output_mode_set_native(&b->output->base, &mode,
 					  b->output_scale) < 0)
 		weston_log("android backend: failed to resize output to %dx%d\n",
@@ -599,11 +700,13 @@ udroid_android_backend_update_surface(ANativeWindow *window, int width, int heig
 }
 
 void
-udroid_android_backend_set_output_config(int scale, int density_dpi)
+udroid_android_backend_set_output_config(int scale, int density_dpi, int transform)
 {
 	struct android_backend *b = active_backend;
 	struct weston_output *output;
 	struct weston_mode mode;
+	int mode_width;
+	int mode_height;
 
 	if (!b)
 		return;
@@ -613,25 +716,35 @@ udroid_android_backend_set_output_config(int scale, int density_dpi)
 		scale = 4;
 	if (density_dpi < 0)
 		density_dpi = 0;
-	if (b->output_scale == scale && b->output_density_dpi == density_dpi)
+	transform = android_normalize_transform(transform);
+	if (b->output_scale == scale && b->output_density_dpi == density_dpi &&
+	    b->output_transform == transform)
 		return;
 	b->output_scale = scale;
 	b->output_density_dpi = density_dpi;
 	b->output_fractional_scale =
 		android_fractional_scale_for_density(density_dpi);
+	b->output_transform = transform;
 	android_backend_update_physical_size(b, b->width, b->height);
+	android_mode_size_for_transform(b->width, b->height, transform,
+					&mode_width, &mode_height);
 	if (!b->output) {
 		udroid_fractional_scale_set_scale(b->output_fractional_scale);
 		__android_log_print(ANDROID_LOG_INFO, "uDroid-Wayland",
-				    "output config: scale=%d densityDpi=%d head=%dx%dmm fractional=%.4f",
+				    "output config: scale=%d densityDpi=%d head=%dx%dmm fractional=%.4f transform=%d",
 				    scale, density_dpi, b->head->base.mm_width,
 				    b->head->base.mm_height,
-				    b->output_fractional_scale);
+				    b->output_fractional_scale, transform);
 		return;
 	}
 	output = &b->output->base;
 	output->fractional_scale = b->output_fractional_scale;
+	output->transform = transform;
 	mode = b->output->mode;
+	mode.width = mode_width;
+	mode.height = mode_height;
+	mode.refresh = b->refresh;
+	mode.flags = WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED;
 	if (weston_output_mode_set_native(output, &mode, scale) < 0) {
 		weston_log("android backend: failed to set output scale %d\n",
 			   scale);
@@ -642,12 +755,12 @@ udroid_android_backend_set_output_config(int scale, int density_dpi)
 	weston_output_damage(output);
 	android_backend_announce_geometry(b);
 	__android_log_print(ANDROID_LOG_INFO, "uDroid-Wayland",
-			    "output config: scale=%d densityDpi=%d mode=%dx%d logical=%dx%d head=%dx%dmm fractional=%.4f",
+			    "output config: scale=%d densityDpi=%d mode=%dx%d logical=%dx%d head=%dx%dmm fractional=%.4f transform=%d",
 			    scale, density_dpi, b->output->mode.width,
 			    b->output->mode.height, output->width,
 			    output->height, b->head->base.mm_width,
 			    b->head->base.mm_height,
-			    b->output_fractional_scale);
+			    b->output_fractional_scale, transform);
 }
 
 int
@@ -673,12 +786,13 @@ udroid_android_backend_start_output(struct weston_compositor *ec)
 	weston_output_set_scale(&output->base, b->output_scale);
 	weston_output_set_fractional_scale(&output->base,
 					    b->output_fractional_scale);
-	weston_output_set_transform(&output->base, WL_OUTPUT_TRANSFORM_NORMAL);
+	weston_output_set_transform(&output->base, b->output_transform);
 	udroid_fractional_scale_set_scale(b->output_fractional_scale);
 
 	output->mode.flags = WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED;
-	output->mode.width = b->width;
-	output->mode.height = b->height;
+	android_mode_size_for_transform(b->width, b->height,
+					b->output_transform, &output->mode.width,
+					&output->mode.height);
 	output->mode.refresh = b->refresh;
 	wl_list_insert(&output->base.mode_list, &output->mode.link);
 	output->base.current_mode = &output->mode;
@@ -704,13 +818,13 @@ udroid_android_backend_start_output(struct weston_compositor *ec)
 		return -1;
 	}
 	__android_log_print(ANDROID_LOG_INFO, "uDroid-Wayland",
-			    "android output: scale=%d densityDpi=%d mode=%dx%d logical=%dx%d head=%dx%dmm fractional=%.4f",
+			    "android output: scale=%d densityDpi=%d mode=%dx%d logical=%dx%d head=%dx%dmm fractional=%.4f transform=%d",
 			    output->base.current_scale, b->output_density_dpi,
 			    output->base.current_mode->width,
 			    output->base.current_mode->height,
 			    output->base.width, output->base.height,
 			    b->head->base.mm_width, b->head->base.mm_height,
-			    b->output_fractional_scale);
+			    b->output_fractional_scale, b->output_transform);
 	return 0;
 }
 
@@ -740,8 +854,8 @@ android_output_switch_mode(struct weston_output *base, struct weston_mode *targe
 		output->mode.refresh = target->refresh;
 	output->mode.flags = WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED;
 	base->current_mode = &output->mode;
-	backend->width = width;
-	backend->height = height;
+	android_surface_size_for_mode(width, height, backend->output_transform,
+				      &backend->width, &backend->height);
 
 	if (output->renderbuffer) {
 		weston_renderbuffer_unref(output->renderbuffer);
@@ -749,7 +863,8 @@ android_output_switch_mode(struct weston_output *base, struct weston_mode *targe
 	}
 
 	if (backend->window) {
-		ANativeWindow_setBuffersGeometry(backend->window, width, height,
+		ANativeWindow_setBuffersGeometry(backend->window, backend->width,
+						 backend->height,
 						 WINDOW_FORMAT_RGBX_8888);
 	}
 
@@ -790,6 +905,8 @@ android_surface_to_global(struct android_backend *b, double x, double y)
 	double scale = b->output_fractional_scale > 0.0 ?
 		b->output_fractional_scale : 1.0;
 
+	/* Android surface coordinates already follow the display orientation,
+	 * which matches the compositor's logical output orientation. */
 	pos.c = weston_coord(x / scale, y / scale);
 	return pos;
 }

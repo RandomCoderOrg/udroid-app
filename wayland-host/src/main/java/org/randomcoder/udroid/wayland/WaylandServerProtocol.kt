@@ -96,6 +96,7 @@ internal object WaylandServerProtocol {
     const val KEY_SHAPE = "shape"
     const val KEY_OUTPUT_SCALE = "output-scale"
     const val KEY_DENSITY_DPI = "density-dpi"
+    const val KEY_OUTPUT_TRANSFORM = "output-transform"
 
     const val STATE_STARTING = "starting"
     const val STATE_READY = "ready"
