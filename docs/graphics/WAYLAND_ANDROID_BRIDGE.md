@@ -1166,11 +1166,28 @@ previously froze the last presented frame.
 
 ## Remaining work
 
-- Optionally map guest Wayland drag icon surfaces to Android drag shadows and
-  report Android drop results back to guest data sources.
-- Extend the committed guest protocol probe with multi-touch gestures,
-  image/URI rich clipboard/drag payloads, and cursor-shape visual comparison
-  beyond the current pointer/touch/keyboard/IME/text clipboard/host- and
-  guest-drag checks.
-- Continue the deferred hardware-acceleration and GPU buffer import work
-  separately after this input/IME/clipboard parity milestone.
+1. **Hardware acceleration and DMA-BUF/GPU buffer import — top priority**
+   - Add a capability-gated GPU output path for the embedded Weston session:
+     probe the app's EGL/GLES, AHardwareBuffer, and DMA-BUF import support at
+     startup, log the selected route and fallback reason, and keep the current
+     Pixman/SHM-presenter path as the safe default until the GPU route passes.
+   - Reuse the existing validated gfxstream AHardwareBuffer transport and
+     presenter lifecycle (`ahb_transport_protocol.h`, resource/generation
+     identity, acquire/release fences) instead of assuming raw app-facing
+     DMA-BUF EGL import or a fabricated DRM render node.
+   - Wire guest Wayland clients to accelerated EGL/Vulkan only after buffer
+     metadata, format/modifier negotiation, acquire fences, release fences,
+     and stale-resource retirement are verified end to end. Do not advertise
+     `zwp_linux_dmabuf_v1` until the compositor import path is truthful.
+   - Extend `tools/wayland-probe.py` with GPU/DMA-BUF checks covering route
+     selection, pixel correctness, fence/reuse ordering, resize/rotation,
+     surface detach/reattach, fallback behavior, and sustained frame pacing on
+     Debian Trixie/Obsidian.
+2. Optionally map guest Wayland drag icon surfaces to Android drag shadows and
+   report Android drop results back to guest data sources.
+3. Extend the committed guest protocol probe with multi-touch gestures,
+   image/URI rich clipboard/drag payloads, and cursor-shape visual comparison
+   beyond the current pointer/touch/keyboard/IME/text clipboard/host- and
+   guest-drag checks.
+4. XWayland and multi-window Wayland shell stay deferred until the GPU/DMA-BUF
+   path is qualified.
