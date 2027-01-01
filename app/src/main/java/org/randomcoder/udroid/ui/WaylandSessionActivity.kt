@@ -1,12 +1,14 @@
 package org.randomcoder.udroid.ui
 
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -17,6 +19,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.Surface
@@ -29,6 +32,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.core.content.ContextCompat
+import org.randomcoder.udroid.BuildConfig
 import org.randomcoder.udroid.linuxapps.DesktopApplicationScanner
 import org.randomcoder.udroid.linuxapps.LinuxApplication
 import org.randomcoder.udroid.runtime.InstalledRootfsResolver
@@ -70,6 +75,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private var lastClipboardSignature: Int? = null
     private var suppressClipboardUntil = 0L
     private var applicationsLoading = false
+    private var probeReceiver: BroadcastReceiver? = null
 
     private var pointerOverlayX = 0.0
     private var pointerOverlayY = 0.0
@@ -111,6 +117,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         }
         pendingApplication = applicationFromIntent(intent)
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        if (BuildConfig.DEBUG) registerProbeReceiver()
         onBackPressedDispatcher.addCallback(
             this,
             object : OnBackPressedCallback(true) {
@@ -516,11 +523,13 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
 
     override fun onPointerCursorVisible(visible: Boolean) {
         clientCursorVisible = visible
+        if (BuildConfig.DEBUG) Log.d(PROBE_LOG_TAG, "cursor_visible=$visible")
         updateCursorOverlay()
     }
 
     override fun onPointerCursorShape(shape: Int) {
         cursorShape = shape
+        if (BuildConfig.DEBUG) Log.d(PROBE_LOG_TAG, "cursor_shape=$shape")
         cursorView.setCursorShape(shape)
         updateCursorOverlay()
     }
@@ -555,7 +564,13 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     ) {
         if (!waylandReady) return
         val clip = buildGuestDragClipData(plain, html, uriList, imagePath, imageMime) ?: return
-        displayView.startGuestDrag(clip)
+        val started = displayView.startGuestDrag(clip)
+        if (BuildConfig.DEBUG) {
+            Log.d(
+                PROBE_LOG_TAG,
+                "guest_drag started=$started plain=${plain.orEmpty()}",
+            )
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -573,11 +588,23 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         runtimeService?.configureWaylandOutput(outputScale, outputDensityDpi)
     }
 
-    private fun setWaylandOutputMode(mode: WaylandOutputMode) {
-        if (outputMode == mode) return
-        outputMode = mode
-        outputModeStore.save(mode)
+    private fun syncOutputModeFromStore() {
+        val stored = outputModeStore.load()
+        if (stored == outputMode) return
+        outputMode = stored
         updateOutputConfig(resources.configuration)
+        if (waylandReady) updateStatusText()
+    }
+
+    private fun outputProfileLabel(): String =
+        when (outputMode) {
+            WaylandOutputMode.DESKTOP -> "Desktop"
+            WaylandOutputMode.MOBILE -> "Mobile ${outputScale}×"
+        }
+
+    override fun onResume() {
+        super.onResume()
+        syncOutputModeFromStore()
     }
 
     override fun onStart() {
@@ -598,6 +625,131 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
             displayView.requestFocus()
             if (waylandReady) onAndroidClipboardChanged()
         }
+    }
+
+    override fun onDestroy() {
+        probeReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        probeReceiver = null
+        super.onDestroy()
+    }
+
+    private fun registerProbeReceiver() {
+        val receiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    when (intent?.getStringExtra("op")) {
+                        "ime_commit" -> {
+                            val text = intent.getStringExtra("text").orEmpty()
+                            runtimeService?.waylandTextCommit(text)
+                            Log.d(PROBE_LOG_TAG, "probe_ime_commit text=$text")
+                        }
+                        "ime_preedit" -> {
+                            val text = intent.getStringExtra("text").orEmpty()
+                            if (text.isEmpty()) {
+                                runtimeService?.waylandTextPreedit("", 0)
+                            } else {
+                                runtimeService?.waylandTextPreedit(
+                                    text,
+                                    text.toByteArray(Charsets.UTF_8).size,
+                                )
+                            }
+                            Log.d(PROBE_LOG_TAG, "probe_ime_preedit text=$text")
+                        }
+                        "ime_delete" -> {
+                            val before = intent.getIntExtra("before", 0).coerceAtLeast(0)
+                            val after = intent.getIntExtra("after", 0).coerceAtLeast(0)
+                            runtimeService?.waylandTextDelete(before, after)
+                            Log.d(PROBE_LOG_TAG, "probe_ime_delete before=$before after=$after")
+                        }
+                        "clipboard_set" -> {
+                            val text = intent.getStringExtra("text").orEmpty()
+                            val clip = ClipData.newPlainText("uDroid Wayland probe", text)
+                            runCatching { clipboardManager.setPrimaryClip(clip) }
+                            suppressClipboardUntil = 0L
+                            lastClipboardSignature = null
+                            pushAndroidClipboard()
+                            Log.d(PROBE_LOG_TAG, "probe_clipboard_set text=$text")
+                        }
+                        "clipboard_get" -> {
+                            val content = readAndroidClipboardContent()
+                            val output =
+                                buildString {
+                                    append("plain=")
+                                    append(content.plain.orEmpty())
+                                    append("\nhtml=")
+                                    append(content.html.orEmpty())
+                                    append("\nuri=")
+                                    append(content.uriList.orEmpty())
+                                    append("\n")
+                                }
+                            runCatching {
+                                File(cacheDir, PROBE_CLIPBOARD_FILE).writeText(output)
+                            }
+                            Log.d(PROBE_LOG_TAG, "probe_clipboard_get")
+                        }
+                        "drag_begin" -> {
+                            val mimeTypes = intent.getStringExtra("mime_types").orEmpty()
+                            val x = intent.getStringExtra("x")?.toDoubleOrNull() ?: 0.0
+                            val y = intent.getStringExtra("y")?.toDoubleOrNull() ?: 0.0
+                            runtimeService?.waylandDragBegin(mimeTypes, x, y)
+                            Log.d(PROBE_LOG_TAG, "probe_drag_begin x=$x y=$y")
+                        }
+                        "drag_move" -> {
+                            val x = intent.getStringExtra("x")?.toDoubleOrNull() ?: 0.0
+                            val y = intent.getStringExtra("y")?.toDoubleOrNull() ?: 0.0
+                            runtimeService?.waylandDragMove(x, y)
+                            Log.d(PROBE_LOG_TAG, "probe_drag_move x=$x y=$y")
+                        }
+                        "drag_drop" -> {
+                            val x = intent.getStringExtra("x")?.toDoubleOrNull() ?: 0.0
+                            val y = intent.getStringExtra("y")?.toDoubleOrNull() ?: 0.0
+                            val text = intent.getStringExtra("text").orEmpty()
+                            runtimeService?.waylandDragDrop(
+                                x,
+                                y,
+                                text,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                            )
+                            Log.d(PROBE_LOG_TAG, "probe_drag_drop x=$x y=$y")
+                        }
+                        "drag_cancel" -> {
+                            runtimeService?.waylandDragCancel()
+                            Log.d(PROBE_LOG_TAG, "probe_drag_cancel")
+                        }
+                        "cancel_android_drag" -> {
+                            displayView.cancelDragAndDrop()
+                            Log.d(PROBE_LOG_TAG, "probe_cancel_android_drag")
+                        }
+                        "output_mode" -> {
+                            val mode =
+                                WaylandOutputMode.fromStorage(intent.getStringExtra("mode"))
+                            runCatching { outputModeStore.save(mode) }
+                            outputMode = mode
+                            updateOutputConfig(resources.configuration)
+                            if (waylandReady) updateStatusText()
+                            Log.d(PROBE_LOG_TAG, "probe_output_mode mode=${mode.storageValue}")
+                        }
+                    }
+                }
+            }
+        val filter = IntentFilter(PROBE_ACTION)
+        runCatching {
+                ContextCompat.registerReceiver(
+                    this,
+                    receiver,
+                    filter,
+                    ContextCompat.RECEIVER_EXPORTED,
+                )
+            }
+            .onSuccess { probeReceiver = receiver }
+            .onFailure { Log.w(PROBE_LOG_TAG, "Could not register probe receiver", it) }
     }
 
     override fun onStop() {
@@ -1366,7 +1518,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     }
 
     private fun updateStatusText() {
-        statusView.text = "Wayland preview · ${surfaceWidth}×${surfaceHeight}"
+        statusView.text = "Wayland · ${surfaceWidth}×${surfaceHeight} · ${outputProfileLabel()}"
     }
 
     private fun applicationFromIntent(intent: Intent?): LinuxApplication? {
@@ -1399,38 +1551,18 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
     private fun showSessionMenu() {
         val actions =
             arrayOf(
-                "Output scaling…",
                 "Restart guest app",
                 "Close preview (keep session running)",
                 "Stop Wayland session",
             )
         AlertDialog.Builder(this)
-            .setTitle("Wayland session")
+            .setTitle("Wayland session · ${outputProfileLabel()}")
             .setItems(actions) { _, which ->
                 when (which) {
-                    0 -> showOutputScaleDialog()
-                    1 -> restartWaylandGuest()
-                    2 -> finish()
-                    3 -> stopWaylandSession()
+                    0 -> restartWaylandGuest()
+                    1 -> finish()
+                    2 -> stopWaylandSession()
                 }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun showOutputScaleDialog() {
-        val modes = WaylandOutputMode.entries
-        val labels =
-            arrayOf(
-                "Desktop (1×, default)",
-                "Mobile (match Android density)",
-            )
-        val selected = modes.indexOf(outputMode).coerceAtLeast(0)
-        AlertDialog.Builder(this)
-            .setTitle("Output scaling")
-            .setSingleChoiceItems(labels, selected) { dialog, which ->
-                setWaylandOutputMode(modes[which])
-                dialog.dismiss()
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -1511,6 +1643,9 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
         const val EXTRA_APP_ARGUMENTS = "app-arguments"
         const val EXTRA_APP_WORKING_DIRECTORY = "app-working-directory"
         private const val MAX_CLIPBOARD_BYTES = 8 * 1024 * 1024
+        private const val PROBE_ACTION = "org.randomcoder.udroid.action.WAYLAND_PROBE"
+        private const val PROBE_LOG_TAG = "uDroid-WaylandProbe"
+        private const val PROBE_CLIPBOARD_FILE = "wayland-probe-clipboard.txt"
 
         fun intent(
             context: Context,

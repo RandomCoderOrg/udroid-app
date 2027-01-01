@@ -110,6 +110,77 @@ class WaylandProbeTest(unittest.TestCase):
             )
         )
 
+
+    def test_parses_active_rootfs_and_android_clipboard(self):
+        prefs = '<string name="rootfs-name">proot-debian-trixie</string>'
+        self.assertEqual(
+            "proot-debian-trixie", WAYLAND_PROBE.parse_active_rootfs(prefs)
+        )
+        self.assertIsNone(WAYLAND_PROBE.parse_active_rootfs(""))
+        clipboard = WAYLAND_PROBE.parse_android_clipboard_output(
+            "plain=hello\nhtml=<b>hello</b>\nuri=\n"
+        )
+        self.assertEqual("hello", clipboard["plain"])
+        self.assertEqual("<b>hello</b>", clipboard["html"])
+        self.assertEqual("", clipboard["uri"])
+
+    def test_parses_and_validates_guest_client_output_metadata(self):
+        log = "\n".join(
+            [
+                "output_geometry x=0 y=0 width_mm=61 height_mm=129 make=uDroid model=Android transform=0",
+                "output_scale factor=2",
+                "output_mode flags=3 width=720 height=1519 refresh=60000",
+                "render logical=360x759 scale=2 buffer=720x1518",
+            ]
+        )
+        meta = WAYLAND_PROBE.parse_output_metadata(log)
+        self.assertEqual(2, meta["scale"])
+        self.assertEqual(61, meta["head_width_mm"])
+        self.assertEqual(360, meta["logical_width"])
+        self.assertEqual(
+            [], WAYLAND_PROBE.validate_client_output(meta, "mobile", 300)
+        )
+        self.assertTrue(
+            WAYLAND_PROBE.validate_client_output(meta, "desktop", 300)
+        )
+        desktop_log = log.replace("factor=2", "factor=1").replace(
+            "width_mm=61 height_mm=129", "width_mm=0 height_mm=0"
+        ).replace(
+            "output_mode flags=3 width=720 height=1519",
+            "output_mode flags=3 width=720 height=1519",
+        ).replace(
+            "render logical=360x759 scale=2 buffer=720x1518",
+            "render logical=720x1519 scale=1 buffer=720x1519",
+        )
+        desktop_meta = WAYLAND_PROBE.parse_output_metadata(desktop_log)
+        self.assertEqual(
+            [],
+            WAYLAND_PROBE.validate_client_output(desktop_meta, "desktop", 300),
+        )
+
+    def test_parses_pointer_touch_and_drag_event_coordinates(self):
+        text = "\n".join(
+            [
+                "pointer_enter serial=1 x=10.0 y=20.0",
+                "pointer_motion x=42.5 y=84.5",
+                "touch_down serial=2 id=0 x=5.0 y=6.0",
+                "touch_motion id=0 x=15.0 y=16.0",
+                "touch_up id=0",
+                "drag_enter serial=3 x=220.0 y=450.0",
+                "drag_motion x=520.0 y=850.0",
+                "drag_drop",
+            ]
+        )
+        self.assertEqual(
+            [(10.0, 20.0), (42.5, 84.5)],
+            WAYLAND_PROBE.pointer_positions(text),
+        )
+        events = WAYLAND_PROBE.touch_events(text)
+        self.assertEqual(["down", "motion"], [event[1] for event in events])
+        self.assertEqual(15.0, events[1][3])
+        self.assertEqual((220.0, 450.0), WAYLAND_PROBE.drag_enter_position(text))
+        self.assertEqual((520.0, 850.0), WAYLAND_PROBE.last_drag_motion(text))
+
     def test_detects_foreground_wayland_preview(self):
         foreground = (
             "  topResumedActivity=ActivityRecord{481f7ad u0 "

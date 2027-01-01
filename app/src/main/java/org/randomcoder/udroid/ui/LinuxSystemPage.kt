@@ -92,6 +92,8 @@ import org.randomcoder.udroid.runtime.RuntimeSnapshot
 import org.randomcoder.udroid.runtime.SessionDisplayMode
 import org.randomcoder.udroid.runtime.SessionDisplayModeStore
 import org.randomcoder.udroid.runtime.VirglServerMode
+import org.randomcoder.udroid.wayland.WaylandOutputMode
+import org.randomcoder.udroid.wayland.WaylandOutputModeStore
 import java.text.DateFormat
 import java.util.Date
 
@@ -363,6 +365,9 @@ internal fun LinuxSystemPage(
             }
             item(key = "session-display-link") {
                 SessionDisplayModeSetting(rootfsName = rootfs.name)
+            }
+            item(key = "wayland-output-mode-link") {
+                WaylandOutputModeSetting()
             }
             item(key = "environment-link") {
                 UdroidToolRow(
@@ -1370,6 +1375,66 @@ private fun SessionDisplayModeSetting(rootfsName: String) {
                     Text(
                         "Applies to new terminal tabs, app launches, and desktop sessions. " +
                             "Open the Wayland preview before starting a Wayland desktop.",
+                        modifier = Modifier.padding(top = 10.dp),
+                        color = UdroidMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDialog = false }) { Text("Done") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun WaylandOutputModeSetting() {
+    val context = LocalContext.current
+    val store = remember(context) { WaylandOutputModeStore(context) }
+    var mode by remember { mutableStateOf(store.load()) }
+    var showDialog by remember { mutableStateOf(false) }
+    UdroidToolRow(
+        icon = Icons.Rounded.DesktopWindows,
+        title = "Wayland output scaling",
+        subtitle =
+            when (mode) {
+                WaylandOutputMode.DESKTOP -> "Desktop (1×) · default"
+                WaylandOutputMode.MOBILE -> "Mobile (match Android density)"
+            },
+        onClick = { showDialog = true },
+    )
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text("Wayland output scaling") },
+            text = {
+                Column {
+                    SessionDisplayOption(
+                        title = "Desktop",
+                        subtitle = "1× desktop workspace · default",
+                        selected = mode == WaylandOutputMode.DESKTOP,
+                    ) {
+                        runCatching { store.save(WaylandOutputMode.DESKTOP) }
+                            .onSuccess {
+                                mode = WaylandOutputMode.DESKTOP
+                                showDialog = false
+                            }
+                    }
+                    SessionDisplayOption(
+                        title = "Mobile",
+                        subtitle = "Match Android density with integer scaling",
+                        selected = mode == WaylandOutputMode.MOBILE,
+                    ) {
+                        runCatching { store.save(WaylandOutputMode.MOBILE) }
+                            .onSuccess {
+                                mode = WaylandOutputMode.MOBILE
+                                showDialog = false
+                            }
+                    }
+                    Text(
+                        "Applies to the embedded Wayland preview. Desktop keeps a 1× workspace " +
+                            "for desktop apps; Mobile scales guest UI with Android density.",
                         modifier = Modifier.padding(top = 10.dp),
                         color = UdroidMuted,
                         style = MaterialTheme.typography.bodySmall,

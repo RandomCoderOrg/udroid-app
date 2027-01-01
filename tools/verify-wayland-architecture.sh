@@ -90,10 +90,20 @@ require_text "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandO
 require_text "app/src/main/java/org/randomcoder/udroid/ui/WaylandSessionActivity.kt" 'WaylandOutputScale\.profileFor'
 require_text "app/src/main/java/org/randomcoder/udroid/ui/WaylandSessionActivity.kt" 'WaylandOutputModeStore'
 require_text "app/src/main/java/org/randomcoder/udroid/ui/WaylandSessionActivity.kt" 'WaylandOutputMode\.DESKTOP'
+require_text "app/src/main/java/org/randomcoder/udroid/ui/LinuxSystemPage.kt" 'WaylandOutputModeSetting'
+require_text "app/src/main/java/org/randomcoder/udroid/ui/LinuxSystemPage.kt" 'WaylandOutputModeStore'
 require_text "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandServerController.kt" 'MESSAGE_OUTPUT_CONFIG'
 require_text "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandServerService.kt" 'nativeSetOutputConfig'
 require_text "tools/wayland-embed/backends/weston/android.c" 'weston_head_set_physical_size'
 require_text "tools/wayland-embed/backends/weston/android.c" 'weston_output_mode_set_native'
 require_text "tools/wayland-embed/backends/weston/android.c" 'weston_coord_global_from_output_point'
+
+require_file "tools/wayland-probe-client/udroid-wayland-probe.c"
+require_file "tools/build-wayland-probe-client.sh"
+require_text "tools/wayland-probe-client/udroid-wayland-probe.c" 'zwp_text_input_v3'
+require_text "tools/wayland-probe-client/udroid-wayland-probe.c" 'wl_data_device_start_drag'
+require_text "tools/wayland-probe-client/udroid-wayland-probe.c" 'drag_source'
+require_text "tools/wayland-probe.py" 'def probe_protocol'
+require_text "tools/wayland-embed/backends/weston/primary_selection.c" 'focused == device_client'
 
 echo "Wayland architecture contract passed"

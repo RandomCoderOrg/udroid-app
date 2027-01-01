@@ -799,8 +799,9 @@ file on disk and preserve original animated formats such as GIF.
   physical head size unknown (`0×0 mm`) so clients use their standard 96-DPI
   desktop fallback. This matches X11/Lorie's default 100% desktop scale.
 - **Mobile (match Android density)** is an explicit per-device option in
-  **More → Output scaling…** (persisted by `WaylandOutputModeStore` in
-  `wayland-output-mode.xml`). It maps Android `densityDpi` to an integer
+  **Linux system → Settings → Wayland output scaling** (also persisted by
+  `WaylandOutputModeStore` in `wayland-output-mode.xml`). The preview header
+  and More menu title show the active profile. It maps Android `densityDpi` to an integer
   `wl_output.scale` with `WaylandOutputScale.scaleForDensityDpi()`: rounded
   `densityDpi / 160`, clamped `1..4` (160/213 DPI -> 1, 240/300/320 DPI -> 2,
   400/420/480 DPI -> 3, 560/640+ DPI -> 4). Switching applies immediately
@@ -853,10 +854,10 @@ file on disk and preserve original animated formats such as GIF.
 - Mobile profile logs `scale=2 densityDpi=300 mode=720x1519 logical=360x759
   head=61x129mm` at 300 DPI and `scale=3 densityDpi=420` at 420 DPI; Obsidian
   creates 2×/3× buffers and matches Android density.
-- Switching **More → Output scaling…** between Desktop and Mobile applied
-  live without restarting the compositor (`PID 23721`), persisted the choice
-  in `wayland-output-mode.xml`, and restored Desktop `scale=1 densityDpi=0
-  head=0x0mm` on the return switch.
+- Switching **Settings → Wayland output scaling** between Desktop and Mobile
+  persisted the choice in `wayland-output-mode.xml` and applied live when the
+  preview resumed, without restarting the compositor; returning to Desktop
+  restored `scale=1 densityDpi=0 head=0x0mm`.
 - `tools/wayland-probe.py density` detects the persisted profile, cycles
   `wm density` through 160, 240, 300, and 420, validates desktop or mobile
   native output configs/geometry, checks for forbidden present/connect/fatal
@@ -871,6 +872,39 @@ file on disk and preserve original animated formats such as GIF.
   in the embedded Weston server (Weston 14); Desktop is fixed at 1× for now.
 - `wl_output.transform` remains `normal`; Android rotation resizes the output
   mode rather than rotating the guest output.
+
+### Cross-toolkit desktop/mobile validation — verified
+
+Cross-toolkit validation ran on the Debian Trixie rootfs at Desktop 1×
+(density 300), Mobile 2× (density 300), and Mobile 3× (density 420):
+
+- **GTK4** (`gtk4-demo`): rendered at all three scales with crisp integer
+  scaling; clicking the sidebar Assistant entry changed the content pane at
+  every profile. `gtk4-widget-factory` remains unsuitable on the 720-pixel
+  desktop output because its 1319-pixel minimum width conflicts with the
+  kiosk-shell fullscreen configure (GTK posts a larger xdg_surface geometry);
+  this is a minimum-size/window-management limitation, not a scale failure.
+- **Qt6** (`lineedits`, `calculator`): rendered and accepted input at all
+  three scales. Focusing a `QLineEdit` and injecting the debug IME commit
+  inserted `qt-ime-ok` / `qt-mobile2-ime2` / `qt-mobile3-ime2` at 1×/2×/
+  3× with the Android keyboard and cursor state aligned.
+  - Fixed during validation: Qt 6.8.2 crashed inside `QWaylandDisplay::
+    initialize` when `zwp_primary_selection_device_v1.selection(NULL)` was
+    sent synchronously from `get_device` before the client had keyboard focus.
+    `primary_selection.c` now sends the initial selection only when the device
+    client already holds keyboard focus; focus changes still deliver selection
+    normally. Qt6 apps render cleanly after the fix.
+- **Terminal** (`foot`): rendered at all scales and accepted Android keyboard
+  input (`echo FOOT_OK_*` echoed in the terminal at 1×/2×/3×). Foot logs its
+  expected warning that fractional scaling is unavailable; integer scaling
+  works.
+- **Electron/Chromium** (Obsidian): full-width desktop layout at 1× and
+  phone-proportioned 2×/3× layouts matching Android density; prior IME,
+  clipboard, and drag verification remains applicable, and the protocol probe
+  below revalidates the host/guest bridge at all three scales.
+
+Qt6 requiring the primary-selection focus ordering was the only toolkit crash
+found; the other apps rendered and accepted input across all profiles.
 
 ### Wayland application launching — implemented
 
@@ -1093,6 +1127,26 @@ relying only on temporary device scripts:
   logical dimensions, physical mm), checks for forbidden logs, asserts the
   compositor PID stays unchanged, and restores the previous density override.
   `tools/test_wayland_probe.py` covers the parser/validator helpers.
+- **Guest Wayland protocol probe**: `tools/wayland-probe-client/
+  udroid-wayland-probe.c` is a small guest client built by
+  `tools/build-wayland-probe-client.sh` and launched directly through the
+  installed PRoot runtime by `tools/wayland-probe.py protocol`. It logs
+  `wl_output` metadata, maps an SHM surface with a test pattern, and records
+  pointer/touch/keyboard/IME/clipboard/data-device/cursor events to
+  `/tmp/udroid-wayland/wayland-probe.log`. The device probe asserts:
+  - output scale, logical/buffer dimensions, and physical mm for the active
+    profile;
+  - pointer tap and touch tap/swipe coordinate deltas match the output scale,
+    including after switching touch modes;
+  - key events, text-input commit, host→guest and guest→Android clipboard
+    text/HTML, cursor visibility/shape, host→guest drag enter/motion/drop with
+    coordinates and payload, and guest→Android drag handoff/roundtrip.
+
+  Debug-only ADB broadcast hooks in `WaylandSessionActivity` drive IME commit,
+  clipboard set/get, host drag simulation, cursor logs, and profile changes;
+  they are compiled only for debug builds (`BuildConfig.DEBUG`). The probe
+  passed on device at Desktop 1×, Mobile 2×, and Mobile 3× with the compositor
+  PID unchanged.
 - **CI enforcement**: `.github/workflows/android.yml` runs the architecture
   contract, probe-helper unit tests, and existing debug-helper tests on every
   Android build; `testDebugUnitTest` runs the Wayland JVM protocol tests.
@@ -1107,9 +1161,9 @@ previously froze the last presented frame.
   report Android drop results back to guest data sources.
 - Optionally add `wp_fractional_scale_v1`/output transform after the integer
   scale baseline (Weston 14 server does not expose fractional scale).
-- Extend the committed probes with device-side guest protocol clients for
-  multi-touch, gestures, IME, rich clipboard, drag-and-drop, and cursor
-  visibility beyond the current resize/density device probes and host/JVM
-  contract tests.
+- Extend the committed guest protocol probe with multi-touch gestures,
+  image/URI rich clipboard/drag payloads, and cursor-shape visual comparison
+  beyond the current pointer/touch/keyboard/IME/text clipboard/host- and
+  guest-drag checks.
 - Continue the deferred hardware-acceleration and GPU buffer import work
   separately after this input/IME/clipboard parity milestone.

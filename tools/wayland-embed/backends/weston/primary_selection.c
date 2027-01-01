@@ -398,8 +398,19 @@ primary_manager_get_device(struct wl_client *client,
 	wl_resource_set_implementation(device->resource,
 				       &primary_device_implementation, device,
 				       primary_device_resource_destroy);
-	if (host.initialized)
-		primary_send_offer_to_device(device, primary_focused_client());
+	if (host.initialized) {
+		struct wl_client *focused = primary_focused_client();
+		struct wl_client *device_client =
+			wl_resource_get_client(device->resource);
+
+		/* Like wl_data_device, do not emit a selection event to a
+		 * client that does not currently hold keyboard focus; Qt
+		 * 6.8 crashes if it receives one before its platform
+		 * integration finishes initializing. Focus changes deliver
+		 * the initial selection below when the client is ready. */
+		if (focused && focused == device_client)
+			primary_send_offer_to_device(device, focused);
+	}
 }
 
 static void
