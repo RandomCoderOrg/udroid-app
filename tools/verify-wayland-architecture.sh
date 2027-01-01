@@ -109,9 +109,17 @@ require_file "app/src/main/cpp/zero_copy_probe.cpp"
 require_file "app/src/main/java/org/randomcoder/udroid/zerocopy/ZeroCopyProbeGeometry.kt"
 require_file "app/src/dev/java/org/randomcoder/udroid/zerocopy/ZeroCopyPresenterProbeActivity.kt"
 require_file "app/src/dev/java/org/randomcoder/udroid/zerocopy/ZeroCopyPresenterProbeView.kt"
+require_file "app/src/dev/java/org/randomcoder/udroid/zerocopy/ZeroCopyProducer.kt"
+require_file "app/src/dev/java/org/randomcoder/udroid/zerocopy/ZeroCopyProducerService.kt"
+require_text "app/src/dev/AndroidManifest.xml" 'zerocopy_producer'
 require_text "app/src/main/cpp/zero_copy_probe.cpp" 'AHardwareBuffer EGLImage import failed'
 require_text "app/src/main/cpp/zero_copy_probe.cpp" 'cpu_copy_bytes_ = 0'
+require_text "app/src/main/cpp/zero_copy_probe.cpp" 'UDROID_AHB_ACQUIRE_FENCE'
+require_text "app/src/main/cpp/zero_copy_probe.cpp" 'UDROID_AHB_RELEASE_FENCE'
+require_text "app/src/main/cpp/zero_copy_probe.cpp" 'UDROID_AHB_REUSE_READY'
+require_text "app/src/main/cpp/zero_copy_probe.cpp" 'SO_PEERCRED'
 require_file "tools/zerocopy-probe.py"
+require_text "tools/zerocopy-probe.py" 'external same-UID AHB socket'
 require_file "tools/wayland-probe-client/udroid-wayland-probe.c"
 require_file "tools/build-wayland-probe-client.sh"
 require_text "tools/wayland-probe-client/udroid-wayland-probe.c" 'zwp_text_input_v3'

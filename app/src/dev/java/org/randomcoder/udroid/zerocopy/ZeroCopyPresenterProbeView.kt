@@ -19,9 +19,17 @@ class ZeroCopyPresenterProbeView
         attrs: AttributeSet? = null,
         scale: Float = 1f,
         transform: Int = 0,
+        socketPath: String = "",
+        externalProducer: Boolean = false,
     ) : SurfaceView(context, attrs), SurfaceHolder.Callback, AutoCloseable {
+        var onSurfaceSizeChanged: ((Int, Int) -> Unit)? = null
         private var nativeHandle: Long =
-            nativeCreate(normalizeScale(scale), normalizeTransform(transform))
+            nativeCreate(
+                normalizeScale(scale),
+                normalizeTransform(transform),
+                socketPath,
+                externalProducer,
+            )
         private var frameCallbackPosted = false
         private val frameCallback =
             object : Choreographer.FrameCallback {
@@ -56,6 +64,7 @@ class ZeroCopyPresenterProbeView
             if (nativeHandle != 0L && holder.surface.isValid) {
                 nativeSurfaceResized(nativeHandle)
             }
+            onSurfaceSizeChanged?.invoke(width, height)
         }
 
         override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -97,7 +106,12 @@ class ZeroCopyPresenterProbeView
             frameCallbackPosted = false
         }
 
-        private external fun nativeCreate(scale: Float, transform: Int): Long
+        private external fun nativeCreate(
+            scale: Float,
+            transform: Int,
+            socketPath: String,
+            externalProducer: Boolean,
+        ): Long
 
         private external fun nativeSetSurface(handle: Long, surface: Surface?)
 

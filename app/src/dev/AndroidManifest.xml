@@ -15,5 +15,10 @@
             android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|density"
             android:exported="true"
             android:launchMode="singleTop" />
+        <service
+            android:name=".zerocopy.ZeroCopyProducerService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:process=":zerocopy_producer" />
     </application>
 </manifest>

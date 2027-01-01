@@ -1183,12 +1183,15 @@ previously froze the last presented frame.
      selection, pixel correctness, fence/reuse ordering, resize/rotation,
      surface detach/reattach, fallback behavior, and sustained frame pacing on
      Debian Trixie/Obsidian.
-   - Phase 1 app-side probe is implemented and verified in
+   - Phase 1 and Phase 2 app-side probes are implemented and verified in
      [`ZERO_COPY_WAYLAND_PRESENTER_PROBE.md`](ZERO_COPY_WAYLAND_PRESENTER_PROBE.md):
      `AHardwareBuffer -> EGLImage -> GLES -> EGLSurface` with explicit fences,
      zero CPU-copy counters, and correct scaling/rotation across all
-     `1×/1.875×/2.625×` and `0/1/2/3` configurations on SM-M326B.
-     `tools/zerocopy-probe.py` automates the matrix.
+     `1×/1.875×/2.625×` and `0/1/2/3` configurations on SM-M326B, plus a
+     same-UID separate-process AHB handle transport with
+     `REGISTER_BUFFER/ACQUIRE_FENCE/RELEASE_FENCE/REUSE_READY` lifecycle.
+     `tools/zerocopy-probe.py` automates both in-process and `--external`
+     matrices.
 2. Optionally map guest Wayland drag icon surfaces to Android drag shadows and
    report Android drop results back to guest data sources.
 3. Extend the committed guest protocol probe with multi-touch gestures,

@@ -1,6 +1,6 @@
 # Zero-copy Wayland presenter probe
 
-Status: Phase 1 app-side probe verified, 2027-01-01
+Status: Phase 1 app-side probe and Phase 2 same-UID external AHB transport verified, 2027-01-01
 
 ## Goal
 
@@ -51,6 +51,48 @@ The probe accepts `scale` and `transform` intent extras and an `overlay` flag.
 The output Surface is fullscreen so the probe pattern covers the same physical
 surface that a Wayland output would occupy.
 
+## Phase 2: same-UID external AHB transport
+
+The presenter now also supports a separate producer process with the same
+Android UID:
+
+```text
+:zerocopy_producer (separate process, same UID)
+  EGL/GLES render into AHardwareBuffer
+    -> unix SOCK_SEQPACKET: REGISTER_BUFFER + AHardwareBuffer_sendHandleToUnixSocket
+    -> ACQUIRE_FENCE + sync_file fd
+  main process presenter
+    -> AHardwareBuffer_recvHandleFromUnixSocket -> EGLImage/GLES sample
+    -> RELEASE_FENCE + sync_file fd
+  producer
+    -> waits release fence on GPU, sends REUSE_READY, renders next frame
+```
+
+- The listener uses an app-private Unix socket with mode `0600`; accepted and
+  connecting peers are checked with `SO_PEERCRED` and must match the app UID.
+- `UDROID_AHB_REGISTER_BUFFER`, `ACQUIRE_FENCE`, `RELEASE_FENCE`, and
+  `REUSE_READY` from `app/src/main/cpp/ahb_transport_protocol.h` carry fixed
+  resource/generation/frame identities. The presenter rejects malformed,
+  stale, duplicate, or out-of-order packets.
+- Both producer and presenter export/import `EGL_ANDROID_native_fence_sync`
+  descriptors and use `EGL_KHR_wait_sync`; the producer waits on the returned
+  release fence before writing into the AHB again.
+- The producer is a dev-only Android service declared in the
+  `:zerocopy_producer` process (`ZeroCopyProducerService`), started by the
+  probe Activity after Surface geometry is known. Live scale/transform
+  changes and background/resume reconnect the producer over the same listener.
+- The presenter geometry/transform contract is unchanged: the received AHB
+  dimensions are validated against the expected `sourceWidth/sourceHeight`,
+  and the same shader/viewport path is used as Phase 1.
+
+`python3 tools/zerocopy-probe.py --serial <device> --external` verifies:
+- current producer and presenter PIDs differ while their UIDs match;
+- producer and presenter both report `zeroCopy=true` and all CPU-copy counters
+  are zero;
+- presenter logs `transport=external`, matching peer UID, resource/generation,
+  and a completed `acquire -> release -> reuseReady` cycle;
+- all 12 scale/transform screenshot checks pass.
+
 ## Device evidence
 
 Device: Samsung SM-M326B (Android 13, arm64, Mali-G57 MC3, Android META-EGL
@@ -83,6 +125,18 @@ Additional lifecycle checks on the same device:
 - backgrounding/resuming the Activity and updating scale/transform through
   `onNewIntent` kept the zero-copy path active.
 
+External transport (`--external`) passed the same 12-configuration matrix on
+RZCT20M4W8A/SM-M326B:
+- presenter PID and producer PID differed, both in the `u0_a318` UID;
+- `transport connected peerUid=10318`, received `720x1600`/`1600x720` linear
+  AHBs with stride `768`/`1664`;
+- first frame and reuse cycles logged `acquireFencesSent=60
+  releaseFencesWaited=59 reuseReadySent=59` on the producer and
+  `acquireFences=60 releaseFences=60 reuseReady=59 transportFailures=0` on
+  the presenter;
+- live `scale/transform` update and background/resume reconnected cleanly
+  with no transport failure.
+
 Representative native log:
 
 ```text
@@ -97,6 +151,8 @@ frame=60 output=720x1600 source=720x1600 logical=384x853 scale=1.875 transform=0
 ./gradlew :app:assembleDev
 adb install -r app/build/outputs/apk/dev/app-dev.apk
 python3 tools/zerocopy-probe.py --serial <device>
+# Phase 2 external producer process:
+python3 tools/zerocopy-probe.py --serial <device> --external
 ```
 
 Unit coverage for the probe geometry is in
@@ -104,15 +160,13 @@ Unit coverage for the probe geometry is in
 
 ## Next gates
 
-1. Add same-UID AHardwareBuffer handle transport and explicit producer/consumer
-   fences, replacing the in-process producer while keeping the same presenter
-   geometry contract.
-2. Move the GPU path into embedded Weston's output renderer and keep the
+1. Move the GPU path into embedded Weston's output renderer and keep the
    Pixman/SHM fallback as the explicit non-accelerated route.
-3. Advertise/im-port guest `linux-dmabuf` or an AHB-backed Wayland buffer
-   adapter only after metadata validation and release-fence retirement pass.
-4. Qualify real Debian Trixie/Obsidian clients across scale/rotation and
-   lifecycle stress.
+2. Connect the guest GPU producer to the same AHB transport (or an AHB-backed
+   Wayland buffer adapter); advertise `linux-dmabuf` only after format/modifier
+   negotiation and fence/reuse ordering pass end to end.
+3. Qualify real Debian Trixie/Obsidian clients across scale/rotation,
+   compositor lifecycle, and stale-buffer/crash recovery.
 
 This probe does not yet claim guest acceleration, compositor GL integration,
 direct `SurfaceControl` scanout, or KWin/Plasma qualification.

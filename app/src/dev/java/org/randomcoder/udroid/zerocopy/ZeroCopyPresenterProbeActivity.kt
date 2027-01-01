@@ -14,12 +14,19 @@ import android.widget.TextView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.File
 
 /** Dev-only standalone AHardwareBuffer -> EGLImage -> GLES -> EGLSurface probe. */
 class ZeroCopyPresenterProbeActivity : Activity() {
     private lateinit var probeView: ZeroCopyPresenterProbeView
     private lateinit var statsView: TextView
     private var showOverlay = true
+    private var externalProducer = false
+    private var surfaceWidth = 0
+    private var surfaceHeight = 0
+    private var currentScale = 1f
+    private var currentTransform = 0
+    private lateinit var socketPath: String
     private val refreshStats =
         object : Runnable {
             override fun run() {
@@ -33,20 +40,32 @@ class ZeroCopyPresenterProbeActivity : Activity() {
         super.onCreate(savedInstanceState)
         configureFullscreen()
         showOverlay = intent.getBooleanExtra(EXTRA_OVERLAY, true)
-        val scale =
+        externalProducer = intent.getBooleanExtra(EXTRA_EXTERNAL_PRODUCER, false)
+        currentScale =
             ZeroCopyProbeGeometry.normalizeScale(
                 intent.getFloatExtra(EXTRA_SCALE, 1f),
             )
-        val transform =
+        currentTransform =
             ZeroCopyProbeGeometry.normalizeTransform(
                 intent.getIntExtra(EXTRA_TRANSFORM, 0),
             )
+        val socketFile = File(noBackupFilesDir, "zerocopy/ahb-presenter.sock")
+        socketFile.parentFile?.mkdirs()
+        socketPath = if (externalProducer) socketFile.absolutePath else ""
         probeView =
             ZeroCopyPresenterProbeView(
                 context = this,
-                scale = scale,
-                transform = transform,
-            )
+                scale = currentScale,
+                transform = currentTransform,
+                socketPath = socketPath,
+                externalProducer = externalProducer,
+            ).apply {
+                onSurfaceSizeChanged = { width, height ->
+                    surfaceWidth = width
+                    surfaceHeight = height
+                    startProducerService()
+                }
+            }
         statsView =
             TextView(this).apply {
                 setTextColor(Color.WHITE)
@@ -91,7 +110,11 @@ class ZeroCopyPresenterProbeActivity : Activity() {
             ZeroCopyProbeGeometry.normalizeTransform(
                 intent.getIntExtra(EXTRA_TRANSFORM, 0),
             )
+        if (scale == currentScale && transform == currentTransform) return
+        currentScale = scale
+        currentTransform = transform
         probeView.configure(scale, transform)
+        startProducerService()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -101,8 +124,24 @@ class ZeroCopyPresenterProbeActivity : Activity() {
 
     override fun onDestroy() {
         statsView.removeCallbacks(refreshStats)
+        if (externalProducer) {
+            stopService(Intent(this, ZeroCopyProducerService::class.java))
+        }
         probeView.close()
         super.onDestroy()
+    }
+
+    private fun startProducerService() {
+        if (!externalProducer || surfaceWidth <= 0 || surfaceHeight <= 0) return
+        val intent =
+            Intent(this, ZeroCopyProducerService::class.java).apply {
+                putExtra(ZeroCopyProducerService.EXTRA_SOCKET_PATH, socketPath)
+                putExtra(ZeroCopyProducerService.EXTRA_OUTPUT_WIDTH, surfaceWidth)
+                putExtra(ZeroCopyProducerService.EXTRA_OUTPUT_HEIGHT, surfaceHeight)
+                putExtra(ZeroCopyProducerService.EXTRA_SCALE, currentScale)
+                putExtra(ZeroCopyProducerService.EXTRA_TRANSFORM, currentTransform)
+            }
+        startService(intent)
     }
 
     private fun configureFullscreen() {
@@ -130,5 +169,6 @@ class ZeroCopyPresenterProbeActivity : Activity() {
         const val EXTRA_SCALE = "scale"
         const val EXTRA_TRANSFORM = "transform"
         const val EXTRA_OVERLAY = "overlay"
+        const val EXTRA_EXTERNAL_PRODUCER = "externalProducer"
     }
 }
