@@ -433,7 +433,8 @@ udroid_android_backend_update_surface(ANativeWindow *window, int width, int heig
 {
 	struct android_backend *b = active_backend;
 	struct weston_mode mode;
-	bool window_changed;
+	bool geometry_only = window == NULL && width > 0 && height > 0;
+	bool window_changed = false;
 	bool have_output;
 
 	if (!b) {
@@ -442,33 +443,35 @@ udroid_android_backend_update_surface(ANativeWindow *window, int width, int heig
 		return;
 	}
 	__android_log_print(ANDROID_LOG_DEBUG, "uDroid-Wayland",
-			    "update_surface window=%p size=%dx%d", (void *) window,
-			    width, height);
+			    "update_surface window=%p size=%dx%d%s", (void *) window,
+			    width, height, geometry_only ? " (geometry)" : "");
 
-	window_changed = b->window != window;
 	have_output = b->output && width > 0 && height > 0;
 
-	if (window_changed) {
-		if (b->window)
-			ANativeWindow_release(b->window);
-		b->window = window;
-		if (window && have_output) {
-			struct weston_output *output = &b->output->base;
+	if (!geometry_only) {
+		window_changed = b->window != window;
+		if (window_changed) {
+			if (b->window)
+				ANativeWindow_release(b->window);
+			b->window = window;
+			if (window && have_output) {
+				struct weston_output *output = &b->output->base;
 
-			b->output->needs_full_present = true;
-			weston_output_damage(output);
-			if (output->repaint_status ==
-			    REPAINT_AWAITING_COMPLETION)
-				weston_output_finish_frame(
-					output, NULL,
-					WP_PRESENTATION_FEEDBACK_INVALID);
+				b->output->needs_full_present = true;
+				weston_output_damage(output);
+				if (output->repaint_status ==
+				    REPAINT_AWAITING_COMPLETION)
+					weston_output_finish_frame(
+						output, NULL,
+						WP_PRESENTATION_FEEDBACK_INVALID);
+			}
 		}
 	}
 
-	if (b->window) {
-		ANativeWindow_setBuffersGeometry(b->window, width, height,
-						 WINDOW_FORMAT_RGBX_8888);
-	}
+	if (!b->window)
+		return;
+	ANativeWindow_setBuffersGeometry(b->window, width, height,
+					 WINDOW_FORMAT_RGBX_8888);
 	if (!have_output)
 		return;
 	if (b->output->base.current_mode &&

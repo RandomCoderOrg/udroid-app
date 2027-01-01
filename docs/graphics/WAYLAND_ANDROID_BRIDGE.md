@@ -738,17 +738,32 @@ file on disk and preserve original animated formats such as GIF.
 
 **Chosen method**
 
-- `MESSAGE_SURFACE`/`MESSAGE_GEOMETRY` call
-  `WaylandNativeBridge.nativeUpdateSurface(Surface, width, height)` instead of
-  tearing down native compositing. Surface swap/resize is queued to the
-  compositor thread.
-- `udroid_android_backend_update_surface` swaps `ANativeWindow`, updates
-  buffer geometry, and calls `weston_output_mode_set_native` with a new mode.
+- `MESSAGE_SURFACE` sends
+  `WaylandNativeBridge.nativeUpdateSurface(Surface, width, height)` for
+  attach/swap/detach, while same-surface size changes use
+  `MESSAGE_GEOMETRY` + `nativeResizeSurface(width, height)` so no new
+  Parcelable `Surface`/`ANativeWindow` wrapper is allocated on every resize.
+  Surface changes/resizes are queued to the compositor thread.
+- `udroid_android_backend_update_surface` swaps `ANativeWindow` for
+  surface attach/swap, or treats a null window with positive size as a
+  geometry-only update that keeps the existing `ANativeWindow`; it updates
+  buffer geometry and calls `weston_output_mode_set_native` with a new mode.
   `android_output_switch_mode` updates the embedded mode, recreates the
   Pixman renderbuffer/shadow at the new size, and schedules a repaint. The
   compositor, socket, and guest clients keep running.
 - `surfaceDestroyed`/null surface detaches the `ANativeWindow` while keeping
   the compositor; a later valid surface reattaches and resizes.
+- **Popup/freeform resize freeze fixed:** previously every geometry callback
+  resent a Parcelable `Surface` over Binder, creating a new native
+  `ANativeWindow` wrapper in the `:wayland` process on each resize. The old
+  wrapper could still hold the `BufferQueueProducer` CPU connection, so
+  `ANativeWindow_lock()` on the new wrapper called `connect(API_CPU)` and got
+  `BAD_VALUE (-22)`; `android_output_repaint()` retried every frame, spammed
+  `BufferQueueProducer ... connect: already connected`, and left the last
+  frame stuck. Same-surface resizes now use the geometry-only path and keep
+  the existing connected window. Verified via an Android display resize:
+  `update_surface window=0x0 size=720x1119 (geometry)` followed by restored
+  `720x1519` rendered without present failures or connect spam.
 - The virtual output head reports physical size `0,0` (unknown) so clients use
   their standard DPI fallback rather than treating pixels as millimeters.
 
@@ -757,9 +772,8 @@ file on disk and preserve original animated formats such as GIF.
 - Forced Android rotation with `accelerometer_rotation=0; user_rotation=1/0`
   produced `update_surface ... size=1547x647`, then back to
   `size=720x1519`; the `:wayland` process PID (`14673`) stayed unchanged and
-  `wayland-0` remained present. One transient `ANativeWindow_lock failed: -22`
-  was logged during the transition and recovered; the warning is emitted once
-  per failure episode.
+  `wayland-0` remained present. The later geometry-only resize path avoids the
+  transient `ANativeWindow_lock -22` previously seen on surface replacement.
 - Pressing Back twice (hide IME, then finish activity) logged
   `compositor thread stopped`, removed `wayland-0`, and a fresh launch started
   a new compositor (`PID 15222`) with the same output size.

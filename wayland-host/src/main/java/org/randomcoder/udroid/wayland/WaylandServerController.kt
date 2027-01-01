@@ -363,10 +363,29 @@ class WaylandServerController(
         width: Int,
         height: Int,
     ) {
-        pendingSurface = surface
+        val sameSurface = surface != null && pendingSurface === surface
         pendingWidth = width
         pendingHeight = height
+        if (sameSurface) {
+            sendGeometryIfReady()
+            return
+        }
+        pendingSurface = surface
         sendSurfaceIfReady()
+    }
+
+    fun resizeSurface(width: Int, height: Int) {
+        pendingWidth = width
+        pendingHeight = height
+        sendGeometryIfReady()
+    }
+
+    private fun sendGeometryIfReady() {
+        if (server == null || pendingStart == null) return
+        sendMessage(WaylandServerProtocol.MESSAGE_GEOMETRY) {
+            putInt(WaylandServerProtocol.KEY_WIDTH, pendingWidth)
+            putInt(WaylandServerProtocol.KEY_HEIGHT, pendingHeight)
+        }
     }
 
     fun stop(bootId: String?) {

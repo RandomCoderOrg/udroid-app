@@ -149,6 +149,8 @@ final class WaylandNativeBridge {
 
     static native boolean nativeUpdateSurface(Surface surface, int width, int height);
 
+    static native boolean nativeResizeSurface(int width, int height);
+
     static native void nativePointerMotionAbsolute(double x, double y);
 
     static native void nativePointerMotionRelative(double dx, double dy);

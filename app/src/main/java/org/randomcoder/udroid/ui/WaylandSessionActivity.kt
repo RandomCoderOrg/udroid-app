@@ -237,10 +237,15 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                     width: Int,
                     height: Int,
                 ) {
+                    val sameSurface = updatedSurface === surface
                     surface = updatedSurface
                     surfaceWidth = width
                     surfaceHeight = height
-                    runtimeService?.updateWaylandSurface(updatedSurface, width, height)
+                    if (sameSurface) {
+                        runtimeService?.resizeWaylandSurface(width, height)
+                    } else {
+                        runtimeService?.updateWaylandSurface(updatedSurface, width, height)
+                    }
                     ensureStarted()
                     if (waylandReady) updateStatusText()
                 }

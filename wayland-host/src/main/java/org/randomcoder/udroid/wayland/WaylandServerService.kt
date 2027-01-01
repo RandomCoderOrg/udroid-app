@@ -392,21 +392,23 @@ class WaylandServerService : Service() {
         if (nativeStarted.get()) {
             val current = surface?.takeIf { it.isValid }
             if (current == null) {
-                WaylandNativeBridge.nativeUpdateSurface(null, 0, 0)
-                activeSurface = null
-                activeWidth = 0
-                activeHeight = 0
+                if (activeSurface != null) {
+                    WaylandNativeBridge.nativeUpdateSurface(null, 0, 0)
+                    activeSurface = null
+                    activeWidth = 0
+                    activeHeight = 0
+                }
                 return
             }
             if (width <= 0 || height <= 0) return
-            if (
-                activeSurface === current &&
-                    activeWidth == width &&
-                    activeHeight == height
-            ) {
-                return
-            }
-            val updated = WaylandNativeBridge.nativeUpdateSurface(current, width, height)
+            val sameSurface = activeSurface === current
+            if (sameSurface && activeWidth == width && activeHeight == height) return
+            val updated =
+                if (sameSurface) {
+                    WaylandNativeBridge.nativeResizeSurface(width, height)
+                } else {
+                    WaylandNativeBridge.nativeUpdateSurface(current, width, height)
+                }
             if (!updated) {
                 error("libudroid_wayland rejected the display resize")
             }

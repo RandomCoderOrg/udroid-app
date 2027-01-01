@@ -56,6 +56,7 @@ required_symbols=(
     "org.randomcoder.udroid.wayland.WaylandNativeBridge boolean nativeStart(android.view.Surface,int,int,int,java.lang.String)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativeStop()"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge boolean nativeUpdateSurface(android.view.Surface,int,int)"
+    "org.randomcoder.udroid.wayland.WaylandNativeBridge boolean nativeResizeSurface(int,int)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativePointerMotionAbsolute(double,double)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativePointerMotionRelative(double,double)"
     "org.randomcoder.udroid.wayland.WaylandNativeBridge void nativePointerAxis(double,double,int,boolean,int,boolean,int)"
