@@ -33,6 +33,7 @@ import org.randomcoder.udroid.linuxapps.LinuxApplication
 import org.randomcoder.udroid.runtime.InstalledRootfsResolver
 import org.randomcoder.udroid.runtime.RuntimeSupervisorService
 import org.randomcoder.udroid.wayland.WaylandDisplayView
+import org.randomcoder.udroid.wayland.WaylandDragMime
 import org.randomcoder.udroid.wayland.WaylandEventListener
 import org.randomcoder.udroid.wayland.WaylandRuntimePaths
 import java.io.File
@@ -423,24 +424,7 @@ class WaylandSessionActivity : ComponentActivity(), WaylandEventListener {
                         (0 until description.mimeTypeCount)
                             .mapNotNull { description.getMimeType(it) }
                             .distinct()
-                    val mimes =
-                        buildSet {
-                            if (offered.any { it.startsWith("text/plain", ignoreCase = true) }) {
-                                add("text/plain")
-                                add("text/plain;charset=utf-8")
-                            }
-                            if (offered.any { it.startsWith("text/html", ignoreCase = true) }) {
-                                add("text/html")
-                                add("text/html;charset=utf-8")
-                            }
-                            offered
-                                .filter { it.startsWith("image/", ignoreCase = true) }
-                                .forEach(::add)
-                            // File-manager drags provide URIs regardless of their
-                            // concrete MIME type; always offer a rewritten guest
-                            // file URI once the host stages the dropped content.
-                            add("text/uri-list")
-                        }
+                    val mimes = WaylandDragMime.advertisedMimes(offered)
                     dragMimeList = mimes.joinToString("\n")
                     dragDropped = false
                     return true

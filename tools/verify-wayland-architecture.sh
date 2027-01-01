@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+fail() {
+    echo "Wayland architecture contract failed: $*" >&2
+    exit 1
+}
+
+require_file() {
+    [[ -f "$ROOT/$1" ]] || fail "missing file $1"
+}
+
+require_text() {
+    local file="$1"
+    local pattern="$2"
+    grep -Eq -- "$pattern" "$ROOT/$file" || fail "$file is missing pattern: $pattern"
+}
+
+reject_text() {
+    local file="$1"
+    local pattern="$2"
+    if grep -Eq -- "$pattern" "$ROOT/$file"; then
+        fail "$file contains forbidden pattern: $pattern"
+    fi
+}
+
+# The reusable Android host library must stay free of uDroid app/runtime types.
+if grep -RInE \
+    'org\.randomcoder\.udroid\.(runtime|linuxapps)|EventJournal|RuntimePackStore|NativeLibraryLoader|UdroidApplication' \
+    "$ROOT/wayland-host/src/main"; then
+    fail "wayland-host contains uDroid-specific dependencies"
+fi
+
+# Generic host/JNI layer must not depend on Weston or any other compositor.
+reject_text "tools/wayland-embed/udroid_wayland.c" 'libweston|weston_|backend_weston'
+require_text "tools/wayland-embed/uwayland_backend.h" 'struct uwayland_backend_ops'
+
+for op in \
+    start stop update_surface \
+    pointer_motion_absolute pointer_motion_relative pointer_axis pointer_button key \
+    touch_down touch_motion touch_up touch_frame touch_cancel \
+    gesture_swipe_begin gesture_pinch_update gesture_hold_end \
+    set_clipboard_content text_commit text_preedit \
+    drag_begin drag_move drag_drop drag_cancel; do
+    require_text "tools/wayland-embed/uwayland_backend.h" "\(\*${op}\)"
+done
+
+require_file "tools/wayland-embed/backend_registry.c"
+require_text "tools/wayland-embed/backend_registry.c" 'uwayland_backend_weston_ops'
+
+for file in \
+    backend_weston.c android.c clipboard.c drag.c guest_drag.c \
+    primary_selection.c text_input.c cursor_shape.c input_gestures.c; do
+    require_file "tools/wayland-embed/backends/weston/$file"
+done
+
+for patch in \
+    0001-android-embed.patch \
+    0002-host-drag-source.patch \
+    0003-guest-drag-hooks.patch; do
+    require_file "patches/weston/$patch"
+done
+
+require_text "wayland-host/src/main/AndroidManifest.xml" 'WaylandServerService'
+require_text "wayland-host/src/main/AndroidManifest.xml" '\$\{applicationId\}\.waylandclipboard'
+
+for symbol in \
+    MESSAGE_GEOMETRY MESSAGE_DRAG_BEGIN MESSAGE_DRAG_MOVE MESSAGE_DRAG_DROP MESSAGE_DRAG_CANCEL \
+    MESSAGE_CLIPBOARD_SET MESSAGE_TEXT_PREEDIT MESSAGE_TEXT_DELETE MESSAGE_TEXT_ACTION \
+    MESSAGE_TOUCH_DOWN MESSAGE_TOUCH_CANCEL MESSAGE_GESTURE_PINCH_UPDATE MESSAGE_GESTURE_HOLD_END \
+    EVENT_CLIPBOARD_CONTENT EVENT_DRAG_CONTENT EVENT_CURSOR_VISIBLE EVENT_CURSOR_SHAPE; do
+    require_text "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandServerProtocol.kt" "$symbol"
+done
+
+require_text "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandNativeBridge.java" 'nativeResizeSurface'
+for symbol in \
+    nativeUpdateSurface nativeResizeSurface nativeDragBegin nativeDragDrop \
+    nativeSetClipboardContent nativeTouchFrame nativeGesturePinchEnd; do
+    require_text "tools/verify-release-jni-contract.sh" "$symbol"
+done
+
+require_file "wayland-host/src/main/java/org/randomcoder/udroid/wayland/WaylandDragMime.kt"
+require_text "app/src/main/java/org/randomcoder/udroid/ui/WaylandSessionActivity.kt" 'WaylandDragMime\.advertisedMimes'
+
+echo "Wayland architecture contract passed"

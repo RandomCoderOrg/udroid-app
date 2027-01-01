@@ -972,13 +972,49 @@ file on disk and preserve original animated formats such as GIF.
 - `tools/wayland-embed/uwayland_bridge.h` isolates host callback hooks
   (`udroid_bridge_on_*`) used by protocol modules.
 
+## Committed regression probes
+
+The Wayland checkpoint now carries lightweight, committed probes instead of
+relying only on temporary device scripts:
+
+- **Host/backend boundary contract**:
+  `tools/verify-wayland-architecture.sh` verifies that `wayland-host/src`
+  stays free of uDroid app/runtime types, `udroid_wayland.c` has no
+  libweston/Weston references, the backend vtable covers input/clipboard/
+  text/drag hooks, Weston backend files and the three Weston patches exist,
+  the library manifest owns the service/provider, and the protocol/JNI
+  contract includes geometry resize, drag, touch, gesture, IME, and clipboard
+  entries. It runs in CI.
+- **JVM unit probes** (`:wayland-host:testDebugUnitTest`) cover:
+  `WaylandDragMime` (Samsung Files `text/plain` drags advertise
+  `text/uri-list` + charset aliases; image/generic file cases; deduplication),
+  the `WaylandServerProtocol` message/event numbering and wire key names for
+  input, gestures, text input, clipboard, drag, and resize, and the clipboard
+  provider's file MIME/extension mapping.
+- **Device resize probe**: `tools/wayland-probe.py resize` runs against a dev
+  build with the Wayland preview open. It changes `wm size`, waits for the
+  geometry-only `update_surface ... (geometry)` log, asserts the compositor
+  PID is unchanged and that no `ANativeWindow present failed`,
+  `connect: already connected`, `dequeueBuffer failed`, or `Fatal signal`
+  appears, then restores the previous size and verifies the restore geometry
+  event. `tools/test_wayland_probe.py` unit-tests the parser/analyzer logic
+  without a device.
+- **CI enforcement**: `.github/workflows/android.yml` runs the architecture
+  contract, probe-helper unit tests, and existing debug-helper tests on every
+  Android build; `testDebugUnitTest` runs the Wayland JVM protocol tests.
+
+Device-only drag/IME/clipboard/gesture protocol clients are still future
+probes; the current resize probe covers the popup/freeform regression that
+previously froze the last presented frame.
+
 ## Remaining work
 
 - Optionally map guest Wayland drag icon surfaces to Android drag shadows and
   report Android drop results back to guest data sources.
 - Add `wp_fractional_scale_v1`/output transform and Android density mapping.
-- Add committed automated protocol probes/instrumentation for multi-touch,
-  gestures, IME, rich clipboard, and cursor visibility in CI. The probes used
-  for this checkpoint were temporary and removed from the source tree.
+- Extend the committed probes with device-side guest protocol clients for
+  multi-touch, gestures, IME, rich clipboard, drag-and-drop, and cursor
+  visibility beyond the current resize device probe and host/JVM contract
+  tests.
 - Continue the deferred hardware-acceleration and GPU buffer import work
   separately after this input/IME/clipboard parity milestone.

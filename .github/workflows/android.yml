@@ -249,6 +249,13 @@ jobs:
           desktop-file-validate tools/touchscope/touchscope.desktop
           make -C tools/touchscope clean
 
+      - name: Verify Wayland host contract and probe helpers
+        shell: bash
+        run: |
+          tools/verify-wayland-architecture.sh
+          python3 tools/test_wayland_probe.py
+          python3 tools/test_udroid_debug.py
+
       - name: Prepare stable update signing
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
