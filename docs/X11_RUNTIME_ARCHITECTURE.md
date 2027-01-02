@@ -66,6 +66,10 @@ flowchart LR
   directory. That directory is bind-mounted into PRoot as `/tmp`.
 - The control protocol uses Binder and file descriptors. It is never exposed
   on TCP and never accepts an unauthenticated broadcast.
+- The embedded server reads XKB rules and symbols from the rootfs
+  (`/usr/share/X11/xkb`) when present and otherwise from the bundled
+  xkeyboard-config tree extracted from `assets/runtime/xkb/xkb-data.zip`, so
+  display startup does not depend on the distro shipping `xkb-data`.
 
 ## Upstream pieces
 
